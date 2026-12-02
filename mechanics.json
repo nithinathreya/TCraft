@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "values": [
+    {
+      "name": "gstin_length",
+      "group": "gst",
+      "value": 15,
+      "unit": "chars",
+      "source": "Indian GST Standard"
+    },
+    {
+      "name": "intra_state_cgst_share",
+      "group": "gst",
+      "value": 0.5,
+      "unit": "ratio",
+      "source": "Indian GST Standard"
+    },
+    {
+      "name": "intra_state_sgst_share",
+      "group": "gst",
+      "value": 0.5,
+      "unit": "ratio",
+      "source": "Indian GST Standard"
+    },
+    {
+      "name": "upi_currency",
+      "group": "upi",
+      "value": "INR",
+      "source": "NPCI UPI Linking Spec"
+    },
+    {
+      "name": "invoice_templates_count",
+      "group": "pdf",
+      "value": 4,
+      "source": "app/src/models.rs"
+    }
+  ]
+}

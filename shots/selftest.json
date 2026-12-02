@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "step": "move",
+      "passed": true,
+      "detail": "Navigated Gateway -> VoucherEntry -> InvoicePreview -> GstReturns and switched across 3 companies"
+    },
+    {
+      "step": "act",
+      "passed": true,
+      "detail": "Saved GST voucher (5->6), added payroll employee, imported PDF to Journal, exported .xlsx & 4 PDF templates, verified 9+ MCP tools, Ind AS audit & BRS (matched=1)"
+    },
+    {
+      "step": "hud",
+      "passed": true,
+      "detail": "Rendered 108 UI primitives; Trial Balance Dr=875390.00 Cr=875390.00, Net Profit=-117295.00"
+    }
+  ]
+}

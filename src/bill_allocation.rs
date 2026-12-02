@@ -1,0 +1,331 @@
+use crate::gst::round2;
+use crate::models::{BillReferenceType, Company, DrCr};
+use chrono::NaiveDate;
+use serde::Serialize;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PendingBill {
+    pub bill_name: String,
+    pub bill_date: String,
+    pub due_date: String,
+    pub original_amount: f64,
+    pub cleared_amount: f64,
+    pub pending_amount: f64,
+    pub pending_type: DrCr,
+    pub days_overdue: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LedgerAgeingSummary {
+    pub ledger_id: String,
+    pub ledger_name: String,
+    pub total_outstanding: f64,
+    pub bucket_0_to_30: f64,
+    pub bucket_31_to_60: f64,
+    pub bucket_61_to_90: f64,
+    pub bucket_beyond_90: f64,
+    pub bills: Vec<PendingBill>,
+}
+
+fn parse_date(s: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok()
+}
+
+pub fn get_pending_bills_for_ledger(
+    company: &Company,
+    ledger_id: &str,
+    as_of_date: &str,
+) -> Vec<PendingBill> {
+    let as_of = parse_date(as_of_date)
+        .unwrap_or_else(|| chrono::Local::now().date_naive());
+
+    // Group allocations by lowercase bill_name
+    let mut groups: HashMap<String, (String, Vec<(&str, &crate::models::BillAllocation)>)> =
+        HashMap::new();
+
+    for v in &company.vouchers {
+        if v.is_cancelled || v.is_optional {
+            continue;
+        }
+        if let Some(v_date) = parse_date(&v.date) {
+            if v_date > as_of {
+                continue;
+            }
+        }
+        for alloc in &v.bill_allocations {
+            if alloc.ledger_id != ledger_id {
+                continue;
+            }
+            let key = alloc.bill_name.trim().to_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            let entry = groups
+                .entry(key)
+                .or_insert_with(|| (alloc.bill_name.trim().to_string(), Vec::new()));
+            entry.1.push((&v.date, alloc));
+        }
+    }
+
+    let mut pending = Vec::new();
+    for (_key, (display_name, items)) in groups {
+        let new_ref = items
+            .iter()
+            .find(|(_, a)| a.reference_type == BillReferenceType::NewRef);
+
+        let bill_date_str = new_ref
+            .map(|(d, _)| (*d).to_string())
+            .unwrap_or_else(|| {
+                items
+                    .iter()
+                    .map(|(d, _)| *d)
+                    .min()
+                    .unwrap_or(as_of_date)
+                    .to_string()
+            });
+
+        let bill_date = parse_date(&bill_date_str).unwrap_or(as_of);
+
+        let due_date = new_ref
+            .and_then(|(_, a)| {
+                if !a.due_date.trim().is_empty() {
+                    parse_date(&a.due_date)
+                } else if a.credit_period_days > 0 {
+                    Some(bill_date + chrono::Duration::days(a.credit_period_days as i64))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(bill_date);
+
+        let mut total_original = 0.0;
+        let mut total_adjusted = 0.0;
+        let mut primary_type = DrCr::Dr;
+
+        for (_, item) in &items {
+            match item.reference_type {
+                BillReferenceType::NewRef | BillReferenceType::Advance => {
+                    total_original += item.amount;
+                    primary_type = item.drcr;
+                }
+                BillReferenceType::AgstRef => {
+                    total_adjusted += item.amount;
+                }
+                BillReferenceType::OnAccount => {
+                    total_original += item.amount;
+                    primary_type = item.drcr;
+                }
+            }
+        }
+
+        let pending_amount = round2(total_original - total_adjusted);
+        if pending_amount > 0.01 {
+            let days_overdue = (as_of - due_date).num_days().max(0);
+            pending.push(PendingBill {
+                bill_name: display_name,
+                bill_date: bill_date_str,
+                due_date: due_date.format("%Y-%m-%d").to_string(),
+                original_amount: round2(total_original),
+                cleared_amount: round2(total_adjusted),
+                pending_amount,
+                pending_type: primary_type,
+                days_overdue,
+            });
+        }
+    }
+
+    pending.sort_by(|a, b| a.due_date.cmp(&b.due_date));
+    pending
+}
+
+pub fn get_ledger_ageing_report(
+    company: &Company,
+    ledger_id: &str,
+    as_of_date: &str,
+) -> LedgerAgeingSummary {
+    let ledger_name = company
+        .ledgers
+        .iter()
+        .find(|l| l.id == ledger_id)
+        .map(|l| l.name.clone())
+        .unwrap_or_else(|| "Unknown Ledger".to_string());
+
+    let bills = get_pending_bills_for_ledger(company, ledger_id, as_of_date);
+    let mut b0_30 = 0.0;
+    let mut b31_60 = 0.0;
+    let mut b61_90 = 0.0;
+    let mut b90_plus = 0.0;
+    let mut total = 0.0;
+
+    for b in &bills {
+        total += b.pending_amount;
+        if b.days_overdue <= 30 {
+            b0_30 += b.pending_amount;
+        } else if b.days_overdue <= 60 {
+            b31_60 += b.pending_amount;
+        } else if b.days_overdue <= 90 {
+            b61_90 += b.pending_amount;
+        } else {
+            b90_plus += b.pending_amount;
+        }
+    }
+
+    LedgerAgeingSummary {
+        ledger_id: ledger_id.to_string(),
+        ledger_name,
+        total_outstanding: round2(total),
+        bucket_0_to_30: round2(b0_30),
+        bucket_31_to_60: round2(b31_60),
+        bucket_61_to_90: round2(b61_90),
+        bucket_beyond_90: round2(b90_plus),
+        bills,
+    }
+}
+
+pub fn get_receivables_ageing_report(
+    company: &Company,
+    as_of_date: &str,
+) -> Vec<LedgerAgeingSummary> {
+    let mut reports: Vec<LedgerAgeingSummary> = company
+        .ledgers
+        .iter()
+        .filter(|l| {
+            l.group == "Sundry Debtors"
+                || (l.maintain_bill_by_bill
+                    && crate::accounting::group_nature(company, &l.group)
+                        == crate::models::GroupNature::Assets)
+        })
+        .map(|l| get_ledger_ageing_report(company, &l.id, as_of_date))
+        .filter(|r| r.total_outstanding > 0.01)
+        .collect();
+    reports.sort_by(|a, b| {
+        b.total_outstanding
+            .partial_cmp(&a.total_outstanding)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    reports
+}
+
+pub fn get_payables_ageing_report(
+    company: &Company,
+    as_of_date: &str,
+) -> Vec<LedgerAgeingSummary> {
+    let mut reports: Vec<LedgerAgeingSummary> = company
+        .ledgers
+        .iter()
+        .filter(|l| {
+            l.group == "Sundry Creditors"
+                || (l.maintain_bill_by_bill
+                    && crate::accounting::group_nature(company, &l.group)
+                        == crate::models::GroupNature::Liabilities)
+        })
+        .map(|l| get_ledger_ageing_report(company, &l.id, as_of_date))
+        .filter(|r| r.total_outstanding > 0.01)
+        .collect();
+    reports.sort_by(|a, b| {
+        b.total_outstanding
+            .partial_cmp(&a.total_outstanding)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    reports
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{BillAllocation, Voucher, VoucherMode, VoucherType};
+    use crate::sample_data::create_blank_company;
+
+    #[test]
+    fn test_bill_allocation_and_aging_buckets() {
+        let mut comp = create_blank_company("c1", "Test Co", "Karnataka", "29", "29AABCT1234F1Z5");
+        comp.ledgers.push(crate::models::Ledger {
+            id: "debtor_1".into(),
+            name: "Acme Corp".into(),
+            group: "Sundry Debtors".into(),
+            opening_balance: 0.0,
+            opening_drcr: DrCr::Dr,
+            gstin: String::new(),
+            state: "Karnataka".into(),
+            state_code: "29".into(),
+            pan: String::new(),
+            address: String::new(),
+            phone: String::new(),
+            email: String::new(),
+            credit_limit: 0.0,
+            gst_rate: 0.0,
+            is_bank_ledger: false,
+            maintain_bill_by_bill: true,
+            default_credit_days: 30,
+        });
+
+        let mut v1 = Voucher {
+            id: "v1".into(),
+            voucher_type: VoucherType::Sales,
+            voucher_number: "INV-001".into(),
+            date: "2026-01-01".into(),
+            mode: VoucherMode::AccountingInvoice,
+            party_ledger_id: "debtor_1".into(),
+            sales_or_purchase_ledger_id: String::new(),
+            place_of_supply: "Karnataka".into(),
+            place_of_supply_code: "29".into(),
+            reverse_charge: false,
+            is_post_dated: false,
+            is_optional: false,
+            is_cancelled: false,
+            entries: vec![],
+            items: vec![],
+            total_taxable: 10000.0,
+            total_cgst: 0.0,
+            total_sgst: 0.0,
+            total_igst: 0.0,
+            total_cess: 0.0,
+            grand_total: 10000.0,
+            narration: String::new(),
+            irn: String::new(),
+            ack_no: String::new(),
+            ack_date: String::new(),
+            eway_bill_no: String::new(),
+            bank_account_id: String::new(),
+            cheque_no: String::new(),
+            reconciled_date: None,
+            bank_ref: String::new(),
+            bill_allocations: vec![BillAllocation {
+                ledger_id: "debtor_1".into(),
+                bill_name: "INV-001".into(),
+                reference_type: BillReferenceType::NewRef,
+                credit_period_days: 30,
+                due_date: "2026-01-31".into(),
+                amount: 10000.0,
+                drcr: DrCr::Dr,
+            }],
+        };
+
+        let mut v2 = v1.clone();
+        v2.id = "v2".into();
+        v2.voucher_type = VoucherType::Receipt;
+        v2.voucher_number = "RCT-001".into();
+        v2.date = "2026-02-15".into();
+        v2.bill_allocations = vec![BillAllocation {
+            ledger_id: "debtor_1".into(),
+            bill_name: "INV-001".into(),
+            reference_type: BillReferenceType::AgstRef,
+            credit_period_days: 0,
+            due_date: String::new(),
+            amount: 4000.0,
+            drcr: DrCr::Cr,
+        }];
+
+        v1.is_cancelled = false;
+        comp.vouchers.push(v1);
+        comp.vouchers.push(v2);
+
+        let report = get_receivables_ageing_report(&comp, "2026-03-15");
+        assert_eq!(report.len(), 1);
+        assert_eq!(report[0].total_outstanding, 6000.0);
+        // 2026-01-31 to 2026-03-15 is 43 days -> 31-60 bucket
+        assert_eq!(report[0].bucket_31_to_60, 6000.0);
+        assert_eq!(report[0].bills[0].days_overdue, 43);
+    }
+}

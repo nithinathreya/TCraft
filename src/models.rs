@@ -1,0 +1,651 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShortcutBinding {
+    pub action_id: String,
+    pub label: String,
+    pub modifier: String, // "None", "Ctrl", "Alt"
+    pub key: String,      // "F1".."F12", "A".."Z"
+}
+
+impl ShortcutBinding {
+    pub fn display(&self) -> String {
+        if self.modifier == "None" {
+            self.key.clone()
+        } else {
+            format!("{}+{}", self.modifier, self.key)
+        }
+    }
+}
+
+pub fn default_shortcuts() -> Vec<ShortcutBinding> {
+    vec![
+        ShortcutBinding { action_id: "goto".into(), label: "Go To Menu".into(), modifier: "Alt".into(), key: "G".into() },
+        ShortcutBinding { action_id: "settings".into(), label: "Company Settings".into(), modifier: "Alt".into(), key: "K".into() },
+        ShortcutBinding { action_id: "calc".into(), label: "Calculator".into(), modifier: "Ctrl".into(), key: "N".into() },
+        ShortcutBinding { action_id: "switch_company".into(), label: "Switch Company".into(), modifier: "None".into(), key: "F3".into() },
+        ShortcutBinding { action_id: "contra".into(), label: "Contra Voucher".into(), modifier: "None".into(), key: "F4".into() },
+        ShortcutBinding { action_id: "payment".into(), label: "Payment Voucher".into(), modifier: "None".into(), key: "F5".into() },
+        ShortcutBinding { action_id: "receipt".into(), label: "Receipt Voucher".into(), modifier: "None".into(), key: "F6".into() },
+        ShortcutBinding { action_id: "journal".into(), label: "Journal Voucher".into(), modifier: "None".into(), key: "F7".into() },
+        ShortcutBinding { action_id: "sales".into(), label: "Sales Voucher".into(), modifier: "None".into(), key: "F8".into() },
+        ShortcutBinding { action_id: "purchase".into(), label: "Purchase Voucher".into(), modifier: "None".into(), key: "F9".into() },
+        ShortcutBinding { action_id: "other_vouchers".into(), label: "Other Vouchers List".into(), modifier: "None".into(), key: "F10".into() },
+        ShortcutBinding { action_id: "features".into(), label: "Company Features".into(), modifier: "None".into(), key: "F11".into() },
+        ShortcutBinding { action_id: "security".into(), label: "Security & Audit".into(), modifier: "None".into(), key: "F12".into() },
+        ShortcutBinding { action_id: "save_voucher".into(), label: "Accept & Save Voucher".into(), modifier: "Ctrl".into(), key: "A".into() },
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceData {
+    pub companies: Vec<Company>,
+    pub active_company_id: String,
+    pub group_companies: Vec<GroupCompany>,
+    #[serde(default = "default_shortcuts")]
+    pub shortcuts: Vec<ShortcutBinding>,
+    #[serde(default)]
+    pub default_export_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupCompany {
+    pub id: String,
+    pub name: String,
+    pub member_company_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Company {
+    pub id: String,
+    pub name: String,
+    pub mailing_name: String,
+    pub addresses: Vec<String>,
+    pub country: String,
+    pub state: String,
+    pub state_code: String,
+    pub pin_code: String,
+    pub phone: String,
+    pub mobile: String,
+    pub fax: String,
+    pub email: String,
+    pub website: String,
+    pub currency_symbol: String,
+    pub currency_formal_name: String,
+    pub sub_unit: String,
+    pub financial_year_start: String, // YYYY-MM-DD
+    pub books_beginning_from: String, // YYYY-MM-DD
+    pub features: CompanyFeatures,
+    pub security: CompanySecurity,
+    pub bank_accounts: Vec<BankAccount>,
+    pub default_invoice_template: InvoiceTemplate,
+    pub groups: Vec<AccountGroup>,
+    pub ledgers: Vec<Ledger>,
+    pub cost_centres: Vec<CostCentre>,
+    pub currencies: Vec<CurrencyMaster>,
+    pub stock_groups: Vec<String>,
+    pub stock_categories: Vec<String>,
+    pub units: Vec<UnitOfMeasure>,
+    pub godowns: Vec<String>,
+    pub stock_items: Vec<StockItem>,
+    pub employees: Vec<Employee>,
+    pub employee_groups: Vec<String>,
+    pub payroll_units: Vec<String>,
+    pub gst_registrations: Vec<GstRegistration>,
+    pub vouchers: Vec<Voucher>,
+    pub edit_logs: Vec<EditLogEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompanyFeatures {
+    // Accounting
+    pub maintain_accounts: bool,
+    pub bill_wise_entry: bool,
+    pub cost_centres: bool,
+    pub interest_calculation: bool,
+    // Inventory
+    pub maintain_inventory: bool,
+    pub integrate_accounts_inventory: bool,
+    pub multiple_godowns: bool,
+    pub batches_expiry: bool,
+    // Taxation (India GST)
+    pub enable_gst: bool,
+    pub gstin: String,
+    pub gst_registration_type: GstRegistrationType,
+    pub enable_e_invoice: bool,
+    pub enable_e_way_bill: bool,
+    pub enable_tds: bool,
+    // Payroll
+    pub enable_payroll: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GstRegistrationType {
+    Regular,
+    Composition,
+    Unregistered,
+    Sez,
+}
+
+#[allow(dead_code)]
+impl GstRegistrationType {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Regular => "Regular",
+            Self::Composition => "Composition",
+            Self::Unregistered => "Unregistered / Consumer",
+            Self::Sez => "SEZ Unit / Developer",
+        }
+    }
+    pub fn all() -> &'static [Self] {
+        &[Self::Regular, Self::Composition, Self::Unregistered, Self::Sez]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompanySecurity {
+    pub edit_log_enabled: bool,
+    pub vault_enabled: bool,
+    pub vault_password_hint: String,
+    pub user_access_control: bool,
+    pub admin_username: String,
+    pub tally_audit: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BankAccount {
+    pub id: String,
+    pub bank_name: String,
+    pub account_holder: String,
+    pub account_number: String,
+    pub ifsc_code: String,
+    pub branch: String,
+    pub account_type: BankAccountType,
+    pub upi_id: String,
+    pub upi_merchant_name: String,
+    pub is_default: bool,
+    pub cheque_printing_enabled: bool,
+    pub opening_balance: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BankAccountType {
+    Current,
+    Savings,
+    Overdraft,
+}
+
+impl BankAccountType {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Current => "Current",
+            Self::Savings => "Savings",
+            Self::Overdraft => "Overdraft / CC",
+        }
+    }
+    pub fn all() -> &'static [Self] {
+        &[Self::Current, Self::Savings, Self::Overdraft]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InvoiceTemplate {
+    ClassicTaxInvoice,
+    ModernMinimal,
+    CompactPos,
+    DetailedGstEInvoice,
+    TallyGoodsInvoice,
+    TallyServicesInvoice,
+}
+
+impl InvoiceTemplate {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::ClassicTaxInvoice => "Classic Tax Invoice (TCraft Standard)",
+            Self::ModernMinimal => "Modern Minimal (Clean Indigo)",
+            Self::CompactPos => "Compact / POS Receipt",
+            Self::DetailedGstEInvoice => "Detailed GST & e-Invoice (IRN + HSN)",
+            Self::TallyGoodsInvoice => "Tally Goods Tax Invoice (Blue & Cream)",
+            Self::TallyServicesInvoice => "Tally Services Tax Invoice (Blue & Cream)",
+        }
+    }
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::ClassicTaxInvoice,
+            Self::ModernMinimal,
+            Self::CompactPos,
+            Self::DetailedGstEInvoice,
+            Self::TallyGoodsInvoice,
+            Self::TallyServicesInvoice,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GroupNature {
+    Assets,
+    Liabilities,
+    Income,
+    Expenses,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountGroup {
+    pub name: String,
+    pub parent: String,
+    pub nature: GroupNature,
+    pub is_gross_profit: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DrCr {
+    Dr,
+    Cr,
+}
+
+impl DrCr {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Dr => "Dr",
+            Self::Cr => "Cr",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Ledger {
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub opening_balance: f64,
+    pub opening_drcr: DrCr,
+    pub gstin: String,
+    pub state: String,
+    pub state_code: String,
+    pub pan: String,
+    pub address: String,
+    pub phone: String,
+    pub email: String,
+    pub credit_limit: f64,
+    pub gst_rate: f64,
+    pub is_bank_ledger: bool,
+    #[serde(default)]
+    pub maintain_bill_by_bill: bool,
+    #[serde(default)]
+    pub default_credit_days: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CostCentre {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CurrencyMaster {
+    pub symbol: String,
+    pub formal_name: String,
+    pub rate_per_base: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnitOfMeasure {
+    pub symbol: String,
+    pub formal_name: String,
+    pub uqc: String, // GST Unique Quantity Code e.g. NOS, KGS, PCS
+    pub decimal_places: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Taxability {
+    Taxable,
+    Exempt,
+    NilRated,
+    NonGst,
+}
+
+#[allow(dead_code)]
+impl Taxability {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Taxable => "Taxable",
+            Self::Exempt => "Exempt",
+            Self::NilRated => "Nil Rated",
+            Self::NonGst => "Non-GST",
+        }
+    }
+    pub fn all() -> &'static [Self] {
+        &[Self::Taxable, Self::Exempt, Self::NilRated, Self::NonGst]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockItem {
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub category: String,
+    pub unit: String,
+    pub godown: String,
+    pub hsn_sac: String,
+    pub taxability: Taxability,
+    pub gst_rate: f64,
+    pub cess_rate: f64,
+    pub opening_qty: f64,
+    pub opening_rate: f64,
+    pub standard_selling_price: f64,
+    pub is_service: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Employee {
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub designation: String,
+    pub pan: String,
+    pub uan: String,
+    #[serde(default)]
+    pub esi_number: String,
+    pub bank_account: String,
+    #[serde(default)]
+    pub ifsc_code: String,
+    pub monthly_basic: f64,
+    #[serde(default)]
+    pub hra: f64,
+    #[serde(default)]
+    pub conveyance: f64,
+    #[serde(default)]
+    pub pf_applicable: bool,
+    #[serde(default)]
+    pub esi_applicable: bool,
+    #[serde(default)]
+    pub pt_applicable: bool,
+    #[serde(default)]
+    pub tds_monthly: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GstRegistration {
+    pub id: String,
+    pub state: String,
+    pub state_code: String,
+    pub gstin: String,
+    pub registration_type: GstRegistrationType,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoucherType {
+    Contra,        // F4
+    Payment,       // F5
+    DebitNote,     // Alt+F5
+    RejectionOut,  // Ctrl+F5
+    Receipt,       // F6
+    CreditNote,    // Alt+F6
+    RejectionIn,   // Ctrl+F6
+    Journal,       // F7
+    StockJournal,  // Alt+F7
+    PhysicalStock, // Ctrl+F7
+    Sales,         // F8
+    DeliveryNote,  // Alt+F8
+    SalesOrder,    // Ctrl+F8
+    Purchase,      // F9
+    ReceiptNote,   // Alt+F9
+    PurchaseOrder, // Ctrl+F9
+    Payroll,       // Ctrl+F4
+}
+
+impl VoucherType {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Contra => "Contra",
+            Self::Payment => "Payment",
+            Self::DebitNote => "Debit Note",
+            Self::RejectionOut => "Rejection Out",
+            Self::Receipt => "Receipt",
+            Self::CreditNote => "Credit Note",
+            Self::RejectionIn => "Rejection In",
+            Self::Journal => "Journal",
+            Self::StockJournal => "Stock Journal",
+            Self::PhysicalStock => "Physical Stock",
+            Self::Sales => "Sales",
+            Self::DeliveryNote => "Delivery Note",
+            Self::SalesOrder => "Sales Order",
+            Self::Purchase => "Purchase",
+            Self::ReceiptNote => "Receipt Note",
+            Self::PurchaseOrder => "Purchase Order",
+            Self::Payroll => "Payroll",
+        }
+    }
+
+    pub fn shortcut(&self) -> &'static str {
+        match self {
+            Self::Contra => "F4",
+            Self::Payment => "F5",
+            Self::DebitNote => "Alt+F5",
+            Self::RejectionOut => "Ctrl+F5",
+            Self::Receipt => "F6",
+            Self::CreditNote => "Alt+F6",
+            Self::RejectionIn => "Ctrl+F6",
+            Self::Journal => "F7",
+            Self::StockJournal => "Alt+F7",
+            Self::PhysicalStock => "Ctrl+F7",
+            Self::Sales => "F8",
+            Self::DeliveryNote => "Alt+F8",
+            Self::SalesOrder => "Ctrl+F8",
+            Self::Purchase => "F9",
+            Self::ReceiptNote => "Alt+F9",
+            Self::PurchaseOrder => "Ctrl+F9",
+            Self::Payroll => "Ctrl+F4",
+        }
+    }
+
+    pub fn category(&self) -> &'static str {
+        match self {
+            Self::Contra
+            | Self::Payment
+            | Self::DebitNote
+            | Self::Receipt
+            | Self::CreditNote
+            | Self::Journal
+            | Self::Sales
+            | Self::Purchase => "Accounting",
+            Self::RejectionOut
+            | Self::RejectionIn
+            | Self::StockJournal
+            | Self::PhysicalStock
+            | Self::DeliveryNote
+            | Self::ReceiptNote => "Inventory",
+            Self::SalesOrder | Self::PurchaseOrder => "Order",
+            Self::Payroll => "Payroll",
+        }
+    }
+
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Contra,
+            Self::Payment,
+            Self::DebitNote,
+            Self::RejectionOut,
+            Self::Receipt,
+            Self::CreditNote,
+            Self::RejectionIn,
+            Self::Journal,
+            Self::StockJournal,
+            Self::PhysicalStock,
+            Self::Sales,
+            Self::DeliveryNote,
+            Self::SalesOrder,
+            Self::Purchase,
+            Self::ReceiptNote,
+            Self::PurchaseOrder,
+            Self::Payroll,
+        ]
+    }
+
+    pub fn affects_accounts(&self) -> bool {
+        matches!(
+            self,
+            Self::Contra
+                | Self::Payment
+                | Self::DebitNote
+                | Self::Receipt
+                | Self::CreditNote
+                | Self::Journal
+                | Self::Sales
+                | Self::Purchase
+                | Self::Payroll
+        )
+    }
+
+    pub fn supports_items(&self) -> bool {
+        matches!(
+            self,
+            Self::Sales
+                | Self::Purchase
+                | Self::DebitNote
+                | Self::CreditNote
+                | Self::DeliveryNote
+                | Self::ReceiptNote
+                | Self::SalesOrder
+                | Self::PurchaseOrder
+                | Self::StockJournal
+                | Self::PhysicalStock
+                | Self::RejectionOut
+                | Self::RejectionIn
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoucherMode {
+    ItemInvoice,
+    AccountingInvoice,
+    AsVoucher,
+}
+
+impl VoucherMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::ItemInvoice => "Item Invoice",
+            Self::AccountingInvoice => "Accounting Invoice",
+            Self::AsVoucher => "As Voucher",
+        }
+    }
+    pub fn next(&self) -> Self {
+        match self {
+            Self::ItemInvoice => Self::AccountingInvoice,
+            Self::AccountingInvoice => Self::AsVoucher,
+            Self::AsVoucher => Self::ItemInvoice,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BillReferenceType {
+    NewRef,
+    AgstRef,
+    Advance,
+    OnAccount,
+}
+
+impl BillReferenceType {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::NewRef => "New Ref",
+            Self::AgstRef => "Agst Ref",
+            Self::Advance => "Advance",
+            Self::OnAccount => "On Account",
+        }
+    }
+
+    pub fn all() -> &'static [Self] {
+        &[Self::NewRef, Self::AgstRef, Self::Advance, Self::OnAccount]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillAllocation {
+    pub ledger_id: String,
+    pub bill_name: String,
+    pub reference_type: BillReferenceType,
+    pub credit_period_days: u32,
+    pub due_date: String, // YYYY-MM-DD
+    pub amount: f64,
+    pub drcr: DrCr,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoucherLedgerEntry {
+    pub ledger_id: String,
+    pub drcr: DrCr,
+    pub amount: f64,
+    pub cost_centre: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoucherItemLine {
+    pub stock_item_id: String,
+    pub description: String,
+    pub hsn_sac: String,
+    pub godown: String,
+    pub qty: f64,
+    pub unit: String,
+    pub rate: f64,
+    pub discount_pct: f64,
+    pub taxable_value: f64,
+    pub gst_rate: f64,
+    pub cgst: f64,
+    pub sgst: f64,
+    pub igst: f64,
+    pub cess: f64,
+    pub total: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Voucher {
+    pub id: String,
+    pub voucher_type: VoucherType,
+    pub voucher_number: String,
+    pub date: String, // YYYY-MM-DD
+    pub mode: VoucherMode,
+    pub party_ledger_id: String,
+    pub sales_or_purchase_ledger_id: String,
+    pub place_of_supply: String,
+    pub place_of_supply_code: String,
+    pub reverse_charge: bool,
+    pub is_post_dated: bool,
+    pub is_optional: bool,
+    pub is_cancelled: bool,
+    pub entries: Vec<VoucherLedgerEntry>,
+    pub items: Vec<VoucherItemLine>,
+    pub total_taxable: f64,
+    pub total_cgst: f64,
+    pub total_sgst: f64,
+    pub total_igst: f64,
+    pub total_cess: f64,
+    pub grand_total: f64,
+    pub narration: String,
+    pub irn: String,
+    pub ack_no: String,
+    pub ack_date: String,
+    pub eway_bill_no: String,
+    pub bank_account_id: String,
+    pub cheque_no: String,
+    pub reconciled_date: Option<String>,
+    pub bank_ref: String,
+    #[serde(default)]
+    pub bill_allocations: Vec<BillAllocation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditLogEntry {
+    pub timestamp: String,
+    pub action: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub summary: String,
+    pub user: String,
+}

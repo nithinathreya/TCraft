@@ -1,0 +1,6 @@
+target/
+releases/
+.DS_Store
+*.db
+*.db-wal
+*.db-shm

@@ -1,0 +1,4289 @@
+use crate::accounting::{compute_financials, compute_ledger_statement, ledger_closing_balance};
+use crate::audit::{
+    export_audit_working_papers_pdf, run_indian_audit, AuditCheckStatus, AuditPeriodKind,
+};
+use crate::bill_allocation::{
+    get_payables_ageing_report, get_pending_bills_for_ledger, get_receivables_ageing_report,
+};
+use crate::brs::{
+    auto_reconcile_statement, compute_brs_summary, create_spot_voucher_from_statement,
+    export_brs_pdf, parse_bank_statement_csv, BankStatementRow,
+};
+use crate::calculator::format_calc_result;
+use crate::charts::{build_analytics_dashboard, draw_bar_chart, draw_stacked_proportion_bar, ChartBar};
+use crate::excel_export::{export_audit_to_excel, export_invoices_to_excel};
+use crate::gst::{
+    amount_in_indian_words, build_hsn_summary, compute_gstr1, compute_gstr3b, compute_line_gst,
+    generate_mock_irn, is_inter_state, round2, state_name_from_code, validate_gstin,
+    INDIAN_STATES,
+};
+use crate::models::*;
+use crate::pdf_export::{export_financial_report_pdf, export_invoice_pdf};
+use crate::pdf_import::{
+    convert_parsed_invoice_to_journal, parse_invoice_text, parse_pdf_invoice_file,
+    ParsedPdfInvoice,
+};
+use crate::sample_data::{
+    create_blank_company, create_company_backup, export_report_as_json, restore_company_backup,
+    save_workspace,
+};
+use crate::sqlite_store::{export_database_as_json, import_database_from_json, sqlite_db_path};
+use crate::upi::{build_upi_uri, generate_qr_color_image};
+use crate::xml_exchange::{export_ledgers_to_xml, import_ledgers_from_xml};
+use egui::{
+    Color32, ColorImage, Context, Key, RichText, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
+};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Gateway,
+    VoucherEntry,
+    DayBook,
+    Masters,
+    BalanceSheet,
+    ProfitAndLoss,
+    TrialBalance,
+    StockSummary,
+    RatioAnalysis,
+    GstReturns,
+    Banking,
+    CompanySettings,
+    InvoicePreview,
+    GroupCompany,
+    EditLog,
+    PdfImport,
+    Payroll,
+    McpSetup,
+    AuditPrep,
+    BillOutstanding,
+    LedgerStatement,
+    AnalyticsCharts,
+}
+
+pub struct TallyApp {
+    pub ws: WorkspaceData,
+    pub screen: Screen,
+    pub history: Vec<Screen>,
+    pub status_msg: String,
+    pub status_is_err: bool,
+    pub active_date: String,
+    pub include_post_dated: bool,
+    #[allow(dead_code)]
+    pub detailed_report: bool,
+
+    // Modals / Panels
+    pub show_goto: bool,
+    pub goto_query: String,
+    pub show_calculator: bool,
+    pub calc_input: String,
+    pub calc_result: String,
+    pub show_gst_analysis: bool,
+    pub show_other_vouchers: bool,
+    pub show_company_create: bool,
+    pub show_quick_ledger: bool,
+
+    // Voucher Draft
+    pub draft_voucher: Voucher,
+    pub editing_voucher_id: Option<String>,
+    pub preview_voucher_id: Option<String>,
+    pub preview_template: InvoiceTemplate,
+    pub preview_bank_id: String,
+    pub export_dir: String,
+
+    // Masters UI state
+    pub master_tab: usize,
+    pub new_ledger_name: String,
+    pub new_ledger_group: String,
+    pub new_ledger_gstin: String,
+    pub new_ledger_state_idx: usize,
+    pub new_ledger_opening: String,
+    pub new_ledger_drcr: DrCr,
+    pub new_ledger_addr: String,
+
+    pub new_item_name: String,
+    pub new_item_hsn: String,
+    pub new_item_gst: String,
+    pub new_item_rate: String,
+    pub new_item_qty: String,
+    pub new_item_unit: String,
+    pub new_item_godown: String,
+
+    // Company creation & settings state
+    pub new_comp_name: String,
+    pub new_comp_state_idx: usize,
+    pub new_comp_gstin: String,
+    #[allow(dead_code)]
+    pub new_comp_fy: String,
+    pub settings_tab: usize,
+
+    // New Bank Account form
+    pub bank_name: String,
+    pub bank_holder: String,
+    pub bank_acc_no: String,
+    pub bank_ifsc: String,
+    pub bank_branch: String,
+    pub bank_type: BankAccountType,
+    pub bank_upi: String,
+    pub bank_merchant: String,
+    pub bank_opening: String,
+
+    // GST Period filter
+    pub gst_period: String,
+
+    // Excel export date range
+    pub excel_from_date: String,
+    pub excel_to_date: String,
+
+    // New Employee form
+    pub emp_name: String,
+    pub emp_designation: String,
+    pub emp_group: String,
+    pub emp_pan: String,
+    pub emp_uan: String,
+    pub emp_bank: String,
+    pub emp_ifsc: String,
+    pub emp_basic: String,
+    pub emp_hra: String,
+    pub emp_conv: String,
+    pub emp_tds: String,
+    pub emp_pf: bool,
+    pub emp_esi: bool,
+    pub emp_pt: bool,
+
+    // PDF Import state
+    pub import_pdf_path: String,
+    pub import_raw_text: String,
+    pub parsed_invoice: Option<ParsedPdfInvoice>,
+    pub import_as_purchase: bool,
+
+    // Audit Prep state
+    pub audit_period: AuditPeriodKind,
+    pub audit_fy_year: i32,
+
+    // BRS state
+    pub brs_bank_ledger_id: String,
+    pub brs_csv_input: String,
+    pub brs_stmt_rows: Vec<BankStatementRow>,
+
+    // QR Texture cache
+    pub qr_cache: HashMap<String, TextureHandle>,
+
+    // LedgerPrime Parity State
+    pub bs_vertical_format: bool,
+    pub outstanding_tab: usize,
+    pub stmt_ledger_id: String,
+    pub stmt_from_date: String,
+    pub stmt_to_date: String,
+    pub draft_bill_name: String,
+    pub draft_bill_ref: BillReferenceType,
+    pub draft_bill_days: String,
+    pub draft_bill_amount: String,
+    pub new_group_name: String,
+    pub new_group_parent: String,
+    pub new_uom_symbol: String,
+    pub new_uom_formal: String,
+    pub new_uom_uqc: String,
+    pub new_ledger_billwise: bool,
+}
+
+impl TallyApp {
+    pub fn new(ws: WorkspaceData) -> Self {
+        let initial_export_dir = if !ws.default_export_dir.trim().is_empty() {
+            ws.default_export_dir.clone()
+        } else {
+            Self::default_export_dir()
+        };
+        let mut app = Self {
+            ws,
+            screen: Screen::Gateway,
+            history: Vec::new(),
+            status_msg: "Ready — Press Alt+G (Go To), F8 (Sales), or click any Gateway item".into(),
+            status_is_err: false,
+            active_date: "2026-11-27".into(),
+            include_post_dated: false,
+            detailed_report: true,
+            show_goto: false,
+            goto_query: String::new(),
+            show_calculator: false,
+            calc_input: "1000 * 1.18".into(),
+            calc_result: "1180.00".into(),
+            show_gst_analysis: false,
+            show_other_vouchers: false,
+            show_company_create: false,
+            show_quick_ledger: false,
+            draft_voucher: Self::blank_voucher(VoucherType::Sales, "INV/26-27/003", "2026-11-27"),
+            editing_voucher_id: None,
+            preview_voucher_id: None,
+            preview_template: InvoiceTemplate::ClassicTaxInvoice,
+            preview_bank_id: String::new(),
+            export_dir: initial_export_dir,
+            master_tab: 0,
+            new_ledger_name: String::new(),
+            new_ledger_group: "Sundry Debtors".into(),
+            new_ledger_gstin: String::new(),
+            new_ledger_state_idx: 25, // Maharashtra 27
+            new_ledger_opening: "0".into(),
+            new_ledger_drcr: DrCr::Dr,
+            new_ledger_addr: String::new(),
+            new_item_name: String::new(),
+            new_item_hsn: "84713010".into(),
+            new_item_gst: "18".into(),
+            new_item_rate: "1000".into(),
+            new_item_qty: "10".into(),
+            new_item_unit: "NOS".into(),
+            new_item_godown: "Main Location".into(),
+            new_comp_name: String::new(),
+            new_comp_state_idx: 25,
+            new_comp_gstin: String::new(),
+            new_comp_fy: "2026-04-01".into(),
+            settings_tab: 0,
+            bank_name: String::new(),
+            bank_holder: String::new(),
+            bank_acc_no: String::new(),
+            bank_ifsc: String::new(),
+            bank_branch: String::new(),
+            bank_type: BankAccountType::Current,
+            bank_upi: String::new(),
+            bank_merchant: String::new(),
+            bank_opening: "0".into(),
+            gst_period: "2026-11".into(),
+            excel_from_date: "2026-11-01".into(),
+            excel_to_date: "2026-11-30".into(),
+            emp_name: String::new(),
+            emp_designation: "Executive".into(),
+            emp_group: "Operations".into(),
+            emp_pan: String::new(),
+            emp_uan: String::new(),
+            emp_bank: String::new(),
+            emp_ifsc: String::new(),
+            emp_basic: "30000".into(),
+            emp_hra: "12000".into(),
+            emp_conv: "2000".into(),
+            emp_tds: "0".into(),
+            emp_pf: true,
+            emp_esi: false,
+            emp_pt: true,
+            import_pdf_path: String::new(),
+            import_raw_text: String::new(),
+            parsed_invoice: None,
+            import_as_purchase: true,
+            audit_period: AuditPeriodKind::Yearly,
+            audit_fy_year: 2026,
+            brs_bank_ledger_id: String::new(),
+            brs_csv_input: String::new(),
+            brs_stmt_rows: Vec::new(),
+            qr_cache: HashMap::new(),
+            bs_vertical_format: false,
+            outstanding_tab: 0,
+            stmt_ledger_id: String::new(),
+            stmt_from_date: "2026-04-01".into(),
+            stmt_to_date: "2027-03-31".into(),
+            draft_bill_name: String::new(),
+            draft_bill_ref: BillReferenceType::NewRef,
+            draft_bill_days: "30".into(),
+            draft_bill_amount: String::new(),
+            new_group_name: String::new(),
+            new_group_parent: "Indirect Expenses".into(),
+            new_uom_symbol: String::new(),
+            new_uom_formal: String::new(),
+            new_uom_uqc: String::new(),
+            new_ledger_billwise: false,
+        };
+        app.reset_draft_voucher(VoucherType::Sales);
+        if let Some(v) = app.active_company().vouchers.first() {
+            app.preview_voucher_id = Some(v.id.clone());
+        }
+        if let Some(b) = app.active_company().bank_accounts.first() {
+            app.preview_bank_id = b.id.clone();
+        }
+        app
+    }
+
+    fn default_export_dir() -> String {
+        if let Some(proj) = directories::UserDirs::new() {
+            if let Some(docs) = proj.document_dir() {
+                return docs.to_string_lossy().to_string();
+            }
+        }
+        ".".into()
+    }
+
+    pub fn active_company(&self) -> &Company {
+        self.ws
+            .companies
+            .iter()
+            .find(|c| c.id == self.ws.active_company_id)
+            .unwrap_or(&self.ws.companies[0])
+    }
+
+    pub fn active_company_mut(&mut self) -> &mut Company {
+        let id = self.ws.active_company_id.clone();
+        let idx = self
+            .ws
+            .companies
+            .iter()
+            .position(|c| c.id == id)
+            .unwrap_or(0);
+        &mut self.ws.companies[idx]
+    }
+
+    pub fn navigate(&mut self, next: Screen) {
+        if self.screen != next {
+            self.history.push(self.screen);
+            self.screen = next;
+        }
+    }
+
+    pub fn go_back(&mut self) {
+        if let Some(prev) = self.history.pop() {
+            self.screen = prev;
+        } else {
+            self.screen = Screen::Gateway;
+        }
+    }
+
+    pub fn set_status(&mut self, msg: impl Into<String>, is_err: bool) {
+        self.status_msg = msg.into();
+        self.status_is_err = is_err;
+    }
+
+    pub fn persist(&mut self) {
+        if let Err(e) = save_workspace(&self.ws) {
+            self.set_status(format!("Save warning: {}", e), true);
+        }
+    }
+
+    fn blank_voucher(vt: VoucherType, num: &str, date: &str) -> Voucher {
+        Voucher {
+            id: format!("v_{}", chrono::Utc::now().timestamp_millis()),
+            voucher_type: vt,
+            voucher_number: num.into(),
+            date: date.into(),
+            mode: if vt.supports_items() {
+                VoucherMode::ItemInvoice
+            } else {
+                VoucherMode::AsVoucher
+            },
+            party_ledger_id: String::new(),
+            sales_or_purchase_ledger_id: String::new(),
+            place_of_supply: "Maharashtra".into(),
+            place_of_supply_code: "27".into(),
+            reverse_charge: false,
+            is_post_dated: false,
+            is_optional: false,
+            is_cancelled: false,
+            entries: Vec::new(),
+            items: Vec::new(),
+            total_taxable: 0.0,
+            total_cgst: 0.0,
+            total_sgst: 0.0,
+            total_igst: 0.0,
+            total_cess: 0.0,
+            grand_total: 0.0,
+            narration: String::new(),
+            irn: String::new(),
+            ack_no: String::new(),
+            ack_date: String::new(),
+            eway_bill_no: String::new(),
+            bank_account_id: String::new(),
+            cheque_no: String::new(),
+            reconciled_date: None,
+            bank_ref: String::new(),
+            bill_allocations: Vec::new(),
+        }
+    }
+
+    pub fn reset_draft_voucher(&mut self, vt: VoucherType) {
+        let comp = self.active_company();
+        let count = comp
+            .vouchers
+            .iter()
+            .filter(|v| v.voucher_type == vt)
+            .count()
+            + 1;
+        let prefix = match vt {
+            VoucherType::Sales => "INV",
+            VoucherType::Purchase => "PUR",
+            VoucherType::Receipt => "RCT",
+            VoucherType::Payment => "PMT",
+            VoucherType::Contra => "CNT",
+            VoucherType::Journal => "JRN",
+            VoucherType::CreditNote => "CN",
+            VoucherType::DebitNote => "DN",
+            _ => "VCH",
+        };
+        let num = format!("{}/26-27/{:03}", prefix, count);
+        let mut v = Self::blank_voucher(vt, &num, &self.active_date);
+        v.place_of_supply = comp.state.clone();
+        v.place_of_supply_code = comp.state_code.clone();
+        if let Some(b) = comp.bank_accounts.iter().find(|b| b.is_default).or_else(|| comp.bank_accounts.first()) {
+            v.bank_account_id = b.id.clone();
+        }
+        if vt == VoucherType::Sales || vt == VoucherType::CreditNote {
+            v.party_ledger_id = comp
+                .ledgers
+                .iter()
+                .find(|l| l.group == "Sundry Debtors")
+                .map(|l| l.id.clone())
+                .unwrap_or_default();
+            v.sales_or_purchase_ledger_id = comp
+                .ledgers
+                .iter()
+                .find(|l| l.group == "Sales Accounts")
+                .map(|l| l.id.clone())
+                .unwrap_or_default();
+        } else if vt == VoucherType::Purchase || vt == VoucherType::DebitNote {
+            v.party_ledger_id = comp
+                .ledgers
+                .iter()
+                .find(|l| l.group == "Sundry Creditors")
+                .map(|l| l.id.clone())
+                .unwrap_or_default();
+            v.sales_or_purchase_ledger_id = comp
+                .ledgers
+                .iter()
+                .find(|l| l.group == "Purchase Accounts")
+                .map(|l| l.id.clone())
+                .unwrap_or_default();
+        }
+        if vt.supports_items() {
+            if let Some(item) = comp.stock_items.first() {
+                v.items.push(VoucherItemLine {
+                    stock_item_id: item.id.clone(),
+                    description: item.name.clone(),
+                    hsn_sac: item.hsn_sac.clone(),
+                    godown: item.godown.clone(),
+                    qty: 1.0,
+                    unit: item.unit.clone(),
+                    rate: if vt == VoucherType::Purchase {
+                        item.opening_rate
+                    } else {
+                        item.standard_selling_price
+                    },
+                    discount_pct: 0.0,
+                    taxable_value: 0.0,
+                    gst_rate: item.gst_rate,
+                    cgst: 0.0,
+                    sgst: 0.0,
+                    igst: 0.0,
+                    cess: 0.0,
+                    total: 0.0,
+                });
+            }
+        } else {
+            let l1 = comp.ledgers.first().map(|l| l.id.clone()).unwrap_or_default();
+            let l2 = comp.ledgers.get(1).map(|l| l.id.clone()).unwrap_or_else(|| l1.clone());
+            v.entries = vec![
+                VoucherLedgerEntry { ledger_id: l1, drcr: DrCr::Dr, amount: 1000.0, cost_centre: String::new() },
+                VoucherLedgerEntry { ledger_id: l2, drcr: DrCr::Cr, amount: 1000.0, cost_centre: String::new() },
+            ];
+        }
+        self.draft_voucher = v;
+        self.editing_voucher_id = None;
+        self.recalculate_draft_voucher();
+    }
+
+    pub fn recalculate_draft_voucher(&mut self) {
+        let comp = self.active_company().clone();
+        let inter = is_inter_state(&comp.state_code, &self.draft_voucher.place_of_supply_code);
+        let gst_on = comp.features.enable_gst;
+
+        if self.draft_voucher.mode == VoucherMode::ItemInvoice && self.draft_voucher.voucher_type.supports_items() {
+            let mut t_taxable = 0.0;
+            let mut t_cgst = 0.0;
+            let mut t_sgst = 0.0;
+            let mut t_igst = 0.0;
+            let mut t_cess = 0.0;
+            let mut t_grand = 0.0;
+
+            for line in &mut self.draft_voucher.items {
+                let cess_rate = comp
+                    .stock_items
+                    .iter()
+                    .find(|i| i.id == line.stock_item_id)
+                    .map(|i| i.cess_rate)
+                    .unwrap_or(0.0);
+                let (taxable, cgst, sgst, igst, cess, total) = compute_line_gst(
+                    line.qty,
+                    line.rate,
+                    line.discount_pct,
+                    line.gst_rate,
+                    cess_rate,
+                    inter,
+                    gst_on,
+                );
+                line.taxable_value = taxable;
+                line.cgst = cgst;
+                line.sgst = sgst;
+                line.igst = igst;
+                line.cess = cess;
+                line.total = total;
+                t_taxable = round2(t_taxable + taxable);
+                t_cgst = round2(t_cgst + cgst);
+                t_sgst = round2(t_sgst + sgst);
+                t_igst = round2(t_igst + igst);
+                t_cess = round2(t_cess + cess);
+                t_grand = round2(t_grand + total);
+            }
+
+            self.draft_voucher.total_taxable = t_taxable;
+            self.draft_voucher.total_cgst = t_cgst;
+            self.draft_voucher.total_sgst = t_sgst;
+            self.draft_voucher.total_igst = t_igst;
+            self.draft_voucher.total_cess = t_cess;
+            self.draft_voucher.grand_total = t_grand;
+
+            // Rebuild double-entry ledger postings automatically
+            let mut entries = Vec::new();
+            let is_sales_like = matches!(
+                self.draft_voucher.voucher_type,
+                VoucherType::Sales | VoucherType::DebitNote
+            );
+            let party_drcr = if is_sales_like { DrCr::Dr } else { DrCr::Cr };
+            let acct_drcr = if is_sales_like { DrCr::Cr } else { DrCr::Dr };
+
+            if !self.draft_voucher.party_ledger_id.is_empty() {
+                entries.push(VoucherLedgerEntry {
+                    ledger_id: self.draft_voucher.party_ledger_id.clone(),
+                    drcr: party_drcr,
+                    amount: t_grand,
+                    cost_centre: String::new(),
+                });
+            }
+            if !self.draft_voucher.sales_or_purchase_ledger_id.is_empty() && t_taxable > 0.0 {
+                entries.push(VoucherLedgerEntry {
+                    ledger_id: self.draft_voucher.sales_or_purchase_ledger_id.clone(),
+                    drcr: acct_drcr,
+                    amount: t_taxable,
+                    cost_centre: String::new(),
+                });
+            }
+            if t_cgst > 0.0 {
+                if let Some(l) = comp.ledgers.iter().find(|l| l.name == "CGST") {
+                    entries.push(VoucherLedgerEntry { ledger_id: l.id.clone(), drcr: acct_drcr, amount: t_cgst, cost_centre: String::new() });
+                }
+            }
+            if t_sgst > 0.0 {
+                if let Some(l) = comp.ledgers.iter().find(|l| l.name == "SGST") {
+                    entries.push(VoucherLedgerEntry { ledger_id: l.id.clone(), drcr: acct_drcr, amount: t_sgst, cost_centre: String::new() });
+                }
+            }
+            if t_igst > 0.0 {
+                if let Some(l) = comp.ledgers.iter().find(|l| l.name == "IGST") {
+                    entries.push(VoucherLedgerEntry { ledger_id: l.id.clone(), drcr: acct_drcr, amount: t_igst, cost_centre: String::new() });
+                }
+            }
+            self.draft_voucher.entries = entries;
+        } else {
+            let dr_sum: f64 = self
+                .draft_voucher
+                .entries
+                .iter()
+                .filter(|e| e.drcr == DrCr::Dr)
+                .map(|e| e.amount)
+                .sum();
+            self.draft_voucher.total_taxable = round2(dr_sum);
+            self.draft_voucher.grand_total = round2(dr_sum);
+        }
+    }
+
+    pub fn save_draft_voucher(&mut self) {
+        self.recalculate_draft_voucher();
+        if self.draft_voucher.mode != VoucherMode::ItemInvoice {
+            let dr: f64 = self
+                .draft_voucher
+                .entries
+                .iter()
+                .filter(|e| e.drcr == DrCr::Dr)
+                .map(|e| e.amount)
+                .sum();
+            let cr: f64 = self
+                .draft_voucher
+                .entries
+                .iter()
+                .filter(|e| e.drcr == DrCr::Cr)
+                .map(|e| e.amount)
+                .sum();
+            if (dr - cr).abs() > 0.01 {
+                self.set_status(
+                    format!("Debit ({:.2}) and Credit ({:.2}) must match!", dr, cr),
+                    true,
+                );
+                return;
+            }
+        }
+
+        let mut v = self.draft_voucher.clone();
+        let comp_gstin = self.active_company().features.gstin.clone();
+        let einv = self.active_company().features.enable_e_invoice;
+        if einv && v.voucher_type == VoucherType::Sales && v.irn.is_empty() && !v.is_optional {
+            let (irn, ack) = generate_mock_irn(&comp_gstin, &v.voucher_number, &v.date);
+            v.irn = irn;
+            v.ack_no = ack;
+            v.ack_date = v.date.clone();
+        }
+
+        let edit_id = self.editing_voucher_id.clone();
+        let is_edit = edit_id.is_some();
+        let v_num = v.voucher_number.clone();
+        let v_type = v.voucher_type;
+        let v_amt = v.grand_total;
+        let v_id = v.id.clone();
+
+        {
+            let comp = self.active_company_mut();
+            if let Some(eid) = edit_id {
+                if let Some(pos) = comp.vouchers.iter().position(|x| x.id == eid) {
+                    comp.vouchers[pos] = v;
+                }
+            } else {
+                comp.vouchers.push(v);
+            }
+            if comp.security.edit_log_enabled {
+                comp.edit_logs.push(EditLogEntry {
+                    timestamp: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                    action: if is_edit { "ALTER".into() } else { "CREATE".into() },
+                    entity_type: format!("{} Voucher", v_type.label()),
+                    entity_id: v_num.clone(),
+                    summary: format!("Saved {} Rs. {:.2}", v_num, v_amt),
+                    user: comp.security.admin_username.clone(),
+                });
+            }
+        }
+        self.preview_voucher_id = Some(v_id);
+        self.persist();
+        self.set_status(format!("Saved {} ({})", v_num, v_type.label()), false);
+        self.reset_draft_voucher(v_type);
+    }
+
+    fn get_qr_texture(&mut self, ctx: &Context, uri: &str) -> Option<TextureHandle> {
+        if let Some(tex) = self.qr_cache.get(uri) {
+            return Some(tex.clone());
+        }
+        let img: ColorImage = generate_qr_color_image(uri, 5)?;
+        let tex = ctx.load_texture(format!("qr_{}", self.qr_cache.len()), img, TextureOptions::NEAREST);
+        self.qr_cache.insert(uri.to_string(), tex.clone());
+        Some(tex)
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &Context) {
+        let (alt, ctrl, esc) = ctx.input(|i| {
+            (
+                i.modifiers.alt,
+                i.modifiers.ctrl || i.modifiers.command,
+                i.key_pressed(Key::Escape),
+            )
+        });
+
+        if esc {
+            if self.show_goto {
+                self.show_goto = false;
+            } else if self.show_gst_analysis {
+                self.show_gst_analysis = false;
+            } else if self.show_other_vouchers {
+                self.show_other_vouchers = false;
+            } else if self.show_company_create {
+                self.show_company_create = false;
+            } else if self.show_quick_ledger {
+                self.show_quick_ledger = false;
+            } else {
+                self.go_back();
+            }
+        }
+
+        let shortcuts = self.ws.shortcuts.clone();
+        let mut triggered: Vec<String> = Vec::new();
+        ctx.input(|i| {
+            for b in &shortcuts {
+                if Self::shortcut_pressed(i, b) {
+                    triggered.push(b.action_id.clone());
+                }
+            }
+            if self.screen == Screen::VoucherEntry {
+                if ctrl && i.key_pressed(Key::T) {
+                    self.draft_voucher.is_post_dated = !self.draft_voucher.is_post_dated;
+                }
+                if ctrl && i.key_pressed(Key::L) {
+                    self.draft_voucher.is_optional = !self.draft_voucher.is_optional;
+                }
+                if ctrl && i.key_pressed(Key::H) && self.draft_voucher.voucher_type.supports_items() {
+                    self.draft_voucher.mode = self.draft_voucher.mode.next();
+                    self.recalculate_draft_voucher();
+                }
+                if alt && i.key_pressed(Key::A) {
+                    self.show_gst_analysis = !self.show_gst_analysis;
+                }
+                if alt && i.key_pressed(Key::C) {
+                    self.show_quick_ledger = true;
+                }
+            }
+        });
+
+        for action in triggered {
+            match action.as_str() {
+                "goto" => {
+                    self.show_goto = !self.show_goto;
+                    self.goto_query.clear();
+                }
+                "settings" => self.navigate(Screen::CompanySettings),
+                "calc" => self.show_calculator = !self.show_calculator,
+                "switch_company" => {
+                    let cur = self
+                        .ws
+                        .companies
+                        .iter()
+                        .position(|c| c.id == self.ws.active_company_id)
+                        .unwrap_or(0);
+                    let next = (cur + 1) % self.ws.companies.len();
+                    self.ws.active_company_id = self.ws.companies[next].id.clone();
+                    self.set_status(format!("Switched to {}", self.active_company().name), false);
+                }
+                "contra" => {
+                    self.reset_draft_voucher(VoucherType::Contra);
+                    self.navigate(Screen::VoucherEntry);
+                }
+                "payment" => {
+                    self.reset_draft_voucher(VoucherType::Payment);
+                    self.navigate(Screen::VoucherEntry);
+                }
+                "receipt" => {
+                    self.reset_draft_voucher(VoucherType::Receipt);
+                    self.navigate(Screen::VoucherEntry);
+                }
+                "journal" => {
+                    self.reset_draft_voucher(VoucherType::Journal);
+                    self.navigate(Screen::VoucherEntry);
+                }
+                "sales" => {
+                    self.reset_draft_voucher(VoucherType::Sales);
+                    self.navigate(Screen::VoucherEntry);
+                }
+                "purchase" => {
+                    self.reset_draft_voucher(VoucherType::Purchase);
+                    self.navigate(Screen::VoucherEntry);
+                }
+                "other_vouchers" => self.show_other_vouchers = !self.show_other_vouchers,
+                "features" => {
+                    self.settings_tab = 1;
+                    self.navigate(Screen::CompanySettings);
+                }
+                "security" => {
+                    self.settings_tab = 2;
+                    self.navigate(Screen::CompanySettings);
+                }
+                "save_voucher" if self.screen == Screen::VoucherEntry => {
+                    self.save_draft_voucher();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn shortcut_pressed(i: &egui::InputState, b: &ShortcutBinding) -> bool {
+        let Some(k) = Self::parse_key(&b.key) else {
+            return false;
+        };
+        if !i.key_pressed(k) {
+            return false;
+        }
+        let alt = i.modifiers.alt;
+        let ctrl = i.modifiers.ctrl || i.modifiers.command;
+        match b.modifier.as_str() {
+            "Alt" => alt && !ctrl,
+            "Ctrl" => ctrl && !alt,
+            _ => !alt && !ctrl,
+        }
+    }
+
+    fn parse_key(s: &str) -> Option<Key> {
+        Some(match s {
+            "F1" => Key::F1, "F2" => Key::F2, "F3" => Key::F3, "F4" => Key::F4,
+            "F5" => Key::F5, "F6" => Key::F6, "F7" => Key::F7, "F8" => Key::F8,
+            "F9" => Key::F9, "F10" => Key::F10, "F11" => Key::F11, "F12" => Key::F12,
+            "A" => Key::A, "B" => Key::B, "C" => Key::C, "D" => Key::D,
+            "E" => Key::E, "F" => Key::F, "G" => Key::G, "H" => Key::H,
+            "I" => Key::I, "J" => Key::J, "K" => Key::K, "L" => Key::L,
+            "M" => Key::M, "N" => Key::N, "O" => Key::O, "P" => Key::P,
+            "Q" => Key::Q, "R" => Key::R, "S" => Key::S, "T" => Key::T,
+            "U" => Key::U, "V" => Key::V, "W" => Key::W, "X" => Key::X,
+            "Y" => Key::Y, "Z" => Key::Z,
+            _ => return None,
+        })
+    }
+
+    pub fn show(&mut self, ctx: &Context) {
+        Self::apply_tally_theme(ctx);
+        self.handle_shortcuts(ctx);
+
+        // Top Bar (TallyPrime Header)
+        egui::TopBottomPanel::top("tally_top_bar").show(ctx, |ui| {
+            self.draw_top_bar(ui);
+        });
+
+        // Bottom Bar (Calculator + Status)
+        egui::TopBottomPanel::bottom("tally_bottom_bar").show(ctx, |ui| {
+            if self.show_calculator {
+                self.draw_calculator(ui);
+                ui.separator();
+            }
+            ui.horizontal(|ui| {
+                let col = if self.status_is_err {
+                    Color32::from_rgb(220, 38, 38)
+                } else {
+                    Color32::from_rgb(22, 163, 74)
+                };
+                ui.colored_label(col, RichText::new(&self.status_msg).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("Ctrl+A: Accept  |  Alt+G: Go To  |  Ctrl+N: Calc  |  Esc: Back")
+                            .small()
+                            .color(Color32::from_rgb(100, 116, 139)),
+                    );
+                });
+            });
+        });
+
+        // Right Button Bar (TallyPrime F2-F12)
+        egui::SidePanel::right("tally_right_bar")
+            .exact_width(172.0)
+            .resizable(false)
+            .show(ctx, |ui| {
+                self.draw_right_bar(ui);
+            });
+
+        // Main Central Panel
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                match self.screen {
+                    Screen::Gateway => self.draw_gateway(ui),
+                    Screen::VoucherEntry => self.draw_voucher_entry(ctx, ui),
+                    Screen::DayBook => self.draw_day_book(ui),
+                    Screen::Masters => self.draw_masters(ui),
+                    Screen::BalanceSheet => self.draw_balance_sheet(ui),
+                    Screen::ProfitAndLoss => self.draw_profit_loss(ui),
+                    Screen::TrialBalance => self.draw_trial_balance(ui),
+                    Screen::StockSummary => self.draw_stock_summary(ui),
+                    Screen::RatioAnalysis => self.draw_ratio_analysis(ui),
+                    Screen::GstReturns => self.draw_gst_returns(ui),
+                    Screen::Banking => self.draw_banking(ui),
+                    Screen::CompanySettings => self.draw_company_settings(ctx, ui),
+                    Screen::InvoicePreview => self.draw_invoice_preview(ctx, ui),
+                    Screen::GroupCompany => self.draw_group_company(ui),
+                    Screen::EditLog => self.draw_edit_log(ui),
+                    Screen::PdfImport => self.draw_pdf_import(ui),
+                    Screen::Payroll => self.draw_payroll(ui),
+                    Screen::McpSetup => self.draw_mcp_setup(ui),
+                    Screen::AuditPrep => self.draw_audit_prep(ui),
+                    Screen::BillOutstanding => self.draw_bill_outstanding(ui),
+                    Screen::LedgerStatement => self.draw_ledger_statement(ui),
+                    Screen::AnalyticsCharts => self.draw_analytics_charts(ui),
+                }
+            });
+        });
+
+        // Modals
+        if self.show_goto {
+            self.draw_goto_modal(ctx);
+        }
+        if self.show_other_vouchers {
+            self.draw_other_vouchers_modal(ctx);
+        }
+        if self.show_gst_analysis {
+            self.draw_gst_analysis_modal(ctx);
+        }
+        if self.show_company_create {
+            self.draw_company_create_modal(ctx);
+        }
+        if self.show_quick_ledger {
+            self.draw_quick_ledger_modal(ctx);
+        }
+    }
+
+    fn apply_tally_theme(ctx: &Context) {
+        let mut visuals = egui::Visuals::light();
+        visuals.panel_fill = Color32::from_rgb(245, 247, 250);
+        visuals.window_fill = Color32::WHITE;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(222, 228, 236));
+        visuals.selection.bg_fill = Color32::from_rgb(14, 92, 148);
+        ctx.set_visuals(visuals);
+    }
+
+    fn draw_top_bar(&mut self, ui: &mut Ui) {
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.label(
+                RichText::new("TCraft")
+                    .size(17.0)
+                    .strong()
+                    .color(Color32::from_rgb(12, 74, 110)),
+            );
+            ui.separator();
+
+            ui.menu_button("Company", |ui| {
+                if ui.button("⚙ Company Settings (Alt+K)").clicked() {
+                    self.settings_tab = 0;
+                    self.navigate(Screen::CompanySettings);
+                    ui.close_menu();
+                }
+                if ui.button("🏦 Bank Accounts & UPI QR").clicked() {
+                    self.settings_tab = 3;
+                    self.navigate(Screen::CompanySettings);
+                    ui.close_menu();
+                }
+                if ui.button("💾 Save / Backup Data (Alt+Y)").clicked() {
+                    self.persist();
+                    self.set_status("Workspace saved to local storage", false);
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("+ Create New Company").clicked() {
+                    self.show_company_create = true;
+                    ui.close_menu();
+                }
+            });
+
+            ui.menu_button("Vouchers & PDF", |ui| {
+                if ui.button("📄 Invoice Preview, Templates & PDF").clicked() {
+                    self.navigate(Screen::InvoicePreview);
+                    ui.close_menu();
+                }
+                if ui.button("📥 Import PDF Invoice -> Journal").clicked() {
+                    self.navigate(Screen::PdfImport);
+                    ui.close_menu();
+                }
+                if ui.button("📅 Day Book & Excel Export").clicked() {
+                    self.navigate(Screen::DayBook);
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("👥 Payroll & Employees (Ctrl+F4)").clicked() {
+                    self.navigate(Screen::Payroll);
+                    ui.close_menu();
+                }
+            });
+
+            ui.menu_button("Compliance & Audit", |ui| {
+                if ui.button("🇮🇳 GST Returns (GSTR-1 / GSTR-3B)").clicked() {
+                    self.navigate(Screen::GstReturns);
+                    ui.close_menu();
+                }
+                if ui.button("📋 Yearly / Quarterly Audit Prep (Ind AS)").clicked() {
+                    self.navigate(Screen::AuditPrep);
+                    ui.close_menu();
+                }
+                if ui.button("🏦 Banking & Reconciliation (BRS)").clicked() {
+                    self.navigate(Screen::Banking);
+                    ui.close_menu();
+                }
+                if ui.button("🛡 Edit Log (MCA Audit Trail)").clicked() {
+                    self.navigate(Screen::EditLog);
+                    ui.close_menu();
+                }
+            });
+
+            ui.menu_button("Tools & AI", |ui| {
+                if ui.button("🤖 AI / MCP Server Setup").clicked() {
+                    self.navigate(Screen::McpSetup);
+                    ui.close_menu();
+                }
+                if ui.button("🧮 Calculator (Ctrl+N)").clicked() {
+                    self.show_calculator = !self.show_calculator;
+                    ui.close_menu();
+                }
+                if ui.button("⚙ Features (F11)").clicked() {
+                    self.settings_tab = 1;
+                    self.navigate(Screen::CompanySettings);
+                    ui.close_menu();
+                }
+                if ui.button("🔒 Security & Audit (F12)").clicked() {
+                    self.settings_tab = 2;
+                    self.navigate(Screen::CompanySettings);
+                    ui.close_menu();
+                }
+                if ui.button("⌨ Keyboard Shortcuts").clicked() {
+                    self.settings_tab = 4;
+                    self.navigate(Screen::CompanySettings);
+                    ui.close_menu();
+                }
+            });
+
+            if ui.button("🔍 Go To (Alt+G)").clicked() {
+                self.show_goto = true;
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let comp_name = self.active_company().name.clone();
+                let gstin = self.active_company().features.gstin.clone();
+                let state_code = self.active_company().state_code.clone();
+                egui::ComboBox::from_id_salt("company_switcher")
+                    .selected_text(RichText::new(format!("🏢 {}", comp_name)).strong())
+                    .show_ui(ui, |ui| {
+                        let list: Vec<(String, String)> = self
+                            .ws
+                            .companies
+                            .iter()
+                            .map(|c| (c.id.clone(), c.name.clone()))
+                            .collect();
+                        for (cid, cname) in list {
+                            let sel = self.ws.active_company_id == cid;
+                            if ui.selectable_label(sel, cname).clicked() {
+                                self.ws.active_company_id = cid;
+                                self.reset_draft_voucher(self.draft_voucher.voucher_type);
+                            }
+                        }
+                    });
+                ui.label(
+                    RichText::new(format!("GSTIN: {} ({})", gstin, state_code))
+                        .small()
+                        .color(Color32::from_rgb(100, 116, 139)),
+                );
+            });
+        });
+        ui.add_space(5.0);
+    }
+
+    fn draw_right_bar(&mut self, ui: &mut Ui) {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("SHORTCUTS")
+                .small()
+                .strong()
+                .color(Color32::from_rgb(100, 116, 139)),
+        );
+        ui.separator();
+
+        let btn_size = Vec2::new(156.0, 26.0);
+        if ui.add_sized(btn_size, egui::Button::new("🏠 Gateway")).clicked() {
+            self.navigate(Screen::Gateway);
+        }
+        if ui.add_sized(btn_size, egui::Button::new("F3: Switch Company")).clicked() {
+            let cur = self
+                .ws
+                .companies
+                .iter()
+                .position(|c| c.id == self.ws.active_company_id)
+                .unwrap_or(0);
+            let next = (cur + 1) % self.ws.companies.len();
+            self.ws.active_company_id = self.ws.companies[next].id.clone();
+        }
+        ui.separator();
+        ui.label(RichText::new("Vouchers").small().strong());
+        let quick_vouchers = [
+            (VoucherType::Contra, "F4: Contra"),
+            (VoucherType::Payment, "F5: Payment"),
+            (VoucherType::Receipt, "F6: Receipt"),
+            (VoucherType::Journal, "F7: Journal"),
+            (VoucherType::Sales, "F8: Sales (Tax Inv)"),
+            (VoucherType::Purchase, "F9: Purchase"),
+            (VoucherType::CreditNote, "Alt+F6: Credit Note"),
+            (VoucherType::DebitNote, "Alt+F5: Debit Note"),
+        ];
+        for (vt, label) in quick_vouchers {
+            let active = self.screen == Screen::VoucherEntry && self.draft_voucher.voucher_type == vt;
+            if ui
+                .add_sized(btn_size, egui::Button::new(label).selected(active))
+                .clicked()
+            {
+                self.reset_draft_voucher(vt);
+                self.navigate(Screen::VoucherEntry);
+            }
+        }
+        if ui.add_sized(btn_size, egui::Button::new("F10: Other Vouchers")).clicked() {
+            self.show_other_vouchers = true;
+        }
+        ui.separator();
+        if ui.add_sized(btn_size, egui::Button::new("F11: Features")).clicked() {
+            self.settings_tab = 1;
+            self.navigate(Screen::CompanySettings);
+        }
+        if ui.add_sized(btn_size, egui::Button::new("F12: Security / Audit")).clicked() {
+            self.settings_tab = 2;
+            self.navigate(Screen::CompanySettings);
+        }
+        if ui.add_sized(btn_size, egui::Button::new("Ctrl+N: Calculator")).clicked() {
+            self.show_calculator = !self.show_calculator;
+        }
+    }
+
+    fn draw_gateway(&mut self, ui: &mut Ui) {
+        let comp = self.active_company().clone();
+        let fin = compute_financials(&comp, self.include_post_dated);
+        let gstr3b = compute_gstr3b(&comp, &self.gst_period);
+        let gst_payable = round2(
+            gstr3b.net_payable_cgst
+                + gstr3b.net_payable_sgst
+                + gstr3b.net_payable_igst
+                + gstr3b.net_payable_cess,
+        );
+
+        ui.heading(RichText::new(format!("Gateway of TCraft — {}", comp.name)).strong());
+        ui.label(
+            RichText::new(format!(
+                "FY from {}  |  State: {} ({})  |  GSTIN: {}  |  UPI: {}",
+                comp.financial_year_start,
+                comp.state,
+                comp.state_code,
+                comp.features.gstin,
+                comp.bank_accounts
+                    .first()
+                    .map(|b| b.upi_id.as_str())
+                    .unwrap_or("Not Configured")
+            ))
+            .color(Color32::from_rgb(71, 85, 105)),
+        );
+        ui.add_space(10.0);
+
+        // KPI Tiles
+        ui.columns(4, |cols| {
+            Self::kpi_card(&mut cols[0], "Sales Turnover", format!("₹ {:.2}", fin.sales_total), Color32::from_rgb(14, 116, 144));
+            Self::kpi_card(&mut cols[1], "Net Profit", format!("₹ {:.2}", fin.net_profit), Color32::from_rgb(21, 128, 61));
+            Self::kpi_card(&mut cols[2], "Cash & Bank", format!("₹ {:.2}", fin.cash_and_bank), Color32::from_rgb(30, 64, 175));
+            Self::kpi_card(&mut cols[3], "Net GST Payable", format!("₹ {:.2}", gst_payable), Color32::from_rgb(180, 83, 9));
+        });
+        ui.add_space(12.0);
+
+        // Gateway Menu Sections (2 columns)
+        ui.columns(2, |cols| {
+            egui::Frame::group(cols[0].style())
+                .fill(Color32::WHITE)
+                .inner_margin(12.0)
+                .show(&mut cols[0], |ui| {
+                    ui.label(RichText::new("MASTERS & TRANSACTIONS").strong().color(Color32::from_rgb(14, 92, 148)));
+                    ui.separator();
+                    if ui.button("📒 Create / View Masters (Ledgers, Stock, HSN, Units)").clicked() {
+                        self.navigate(Screen::Masters);
+                    }
+                    if ui.button("🧾 Vouchers — Sales (F8), Purchase (F9), Receipt (F6), Payment (F5)").clicked() {
+                        self.reset_draft_voucher(VoucherType::Sales);
+                        self.navigate(Screen::VoucherEntry);
+                    }
+                    if ui.button("📅 Day Book (All Vouchers & Edit/Delete)").clicked() {
+                        self.navigate(Screen::DayBook);
+                    }
+                    if ui.button("🖨 Invoice PDF Export & UPI QR Code Templates").clicked() {
+                        self.navigate(Screen::InvoicePreview);
+                    }
+                    if ui.button("🏦 Banking & Bank Reconciliation (BRS)").clicked() {
+                        self.navigate(Screen::Banking);
+                    }
+                    if ui.button("📄 Bill-wise Outstanding & Aging (Receivables / Payables)").clicked() {
+                        self.navigate(Screen::BillOutstanding);
+                    }
+                    if ui.button("📑 Ledger Statement (Account Ledger)").clicked() {
+                        if self.stmt_ledger_id.is_empty() {
+                            if let Some(first) = comp.ledgers.first() {
+                                self.stmt_ledger_id = first.id.clone();
+                            }
+                        }
+                        self.navigate(Screen::LedgerStatement);
+                    }
+                    if ui.button("⚙ Company Settings, Bank Accounts & UPI Setup").clicked() {
+                        self.settings_tab = 3;
+                        self.navigate(Screen::CompanySettings);
+                    }
+                });
+
+            egui::Frame::group(cols[1].style())
+                .fill(Color32::WHITE)
+                .inner_margin(12.0)
+                .show(&mut cols[1], |ui| {
+                    ui.label(RichText::new("FINANCIAL & GST STATUTORY REPORTS").strong().color(Color32::from_rgb(14, 92, 148)));
+                    ui.separator();
+                    if ui.button("📊 Balance Sheet").clicked() {
+                        self.navigate(Screen::BalanceSheet);
+                    }
+                    if ui.button("📈 Profit & Loss A/c").clicked() {
+                        self.navigate(Screen::ProfitAndLoss);
+                    }
+                    if ui.button("⚖ Trial Balance").clicked() {
+                        self.navigate(Screen::TrialBalance);
+                    }
+                    if ui.button("📦 Stock Summary (Closing Qty & Value)").clicked() {
+                        self.navigate(Screen::StockSummary);
+                    }
+                    if ui.button("🇮🇳 GST Reports (GSTR-1, GSTR-3B, HSN, e-Invoice)").clicked() {
+                        self.navigate(Screen::GstReturns);
+                    }
+                    if ui.button("📐 Ratio Analysis & Group Company Consolidation").clicked() {
+                        self.navigate(Screen::RatioAnalysis);
+                    }
+                    if ui.button("📊 Visual Analytics & Charts (Ind AS / TCraft)").clicked() {
+                        self.navigate(Screen::AnalyticsCharts);
+                    }
+                    if ui.button("🛡 Edit Log (MCA Audit Trail)").clicked() {
+                        self.navigate(Screen::EditLog);
+                    }
+                    if ui.button("📋 Yearly / Quarterly Audit Prep (Ind AS)").clicked() {
+                        self.navigate(Screen::AuditPrep);
+                    }
+                });
+        });
+
+        ui.add_space(10.0);
+        // Quick Export Financial PDF button
+        if ui.button("📥 Export Complete Financial & GST Report (PDF)").clicked() {
+            let gstr1 = compute_gstr1(&comp, &self.gst_period);
+            let out_path = PathBuf::from(&self.export_dir).join("TCraft_Financial_Report.pdf");
+            match export_financial_report_pdf(&out_path, &comp, &fin, &gstr1, &gstr3b) {
+                Ok(()) => self.set_status(format!("Exported PDF to {}", out_path.display()), false),
+                Err(e) => self.set_status(e, true),
+            }
+        }
+    }
+
+    fn kpi_card(ui: &mut Ui, title: &str, value: String, color: Color32) {
+        egui::Frame::group(ui.style())
+            .fill(Color32::WHITE)
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new(title).small().color(Color32::from_rgb(100, 116, 139)));
+                ui.label(RichText::new(value).size(18.0).strong().color(color));
+            });
+    }
+
+    fn draw_voucher_entry(&mut self, ctx: &Context, ui: &mut Ui) {
+        let comp = self.active_company().clone();
+        ui.horizontal(|ui| {
+            ui.heading(
+                RichText::new(format!(
+                    "{} Voucher ({})",
+                    self.draft_voucher.voucher_type.label(),
+                    self.draft_voucher.voucher_type.shortcut()
+                ))
+                .strong(),
+            );
+            ui.separator();
+            if self.draft_voucher.voucher_type.supports_items() {
+                if ui
+                    .button(format!("Ctrl+H: Mode ({})", self.draft_voucher.mode.label()))
+                    .clicked()
+                {
+                    self.draft_voucher.mode = self.draft_voucher.mode.next();
+                    self.recalculate_draft_voucher();
+                }
+            }
+            ui.checkbox(&mut self.draft_voucher.is_post_dated, "Ctrl+T: Post-Dated");
+            ui.checkbox(&mut self.draft_voucher.is_optional, "Ctrl+L: Optional");
+            if ui.button("Alt+A: GST Analysis").clicked() {
+                self.show_gst_analysis = true;
+            }
+            if ui.button("Alt+C: +Ledger").clicked() {
+                self.show_quick_ledger = true;
+            }
+        });
+        ui.separator();
+
+        // Header fields
+        egui::Grid::new("v_hdr_grid")
+            .num_columns(4)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Voucher No:");
+                ui.text_edit_singleline(&mut self.draft_voucher.voucher_number);
+                ui.label("Date (YYYY-MM-DD):");
+                ui.text_edit_singleline(&mut self.draft_voucher.date);
+                ui.end_row();
+
+                if self.draft_voucher.voucher_type.supports_items() {
+                    ui.label("Party A/c Name:");
+                    let party_name = comp
+                        .ledgers
+                        .iter()
+                        .find(|l| l.id == self.draft_voucher.party_ledger_id)
+                        .map(|l| l.name.clone())
+                        .unwrap_or_else(|| "Select Party".into());
+                    egui::ComboBox::from_id_salt("v_party_cb")
+                        .selected_text(party_name)
+                        .show_ui(ui, |ui| {
+                            for l in &comp.ledgers {
+                                if ui
+                                    .selectable_label(l.id == self.draft_voucher.party_ledger_id, &l.name)
+                                    .clicked()
+                                {
+                                    self.draft_voucher.party_ledger_id = l.id.clone();
+                                    if !l.state_code.is_empty() {
+                                        self.draft_voucher.place_of_supply_code = l.state_code.clone();
+                                        self.draft_voucher.place_of_supply =
+                                            state_name_from_code(&l.state_code).to_string();
+                                    }
+                                    self.recalculate_draft_voucher();
+                                }
+                            }
+                        });
+
+                    ui.label("Place of Supply:");
+                    let pos_text = format!(
+                        "{} - {}",
+                        self.draft_voucher.place_of_supply_code, self.draft_voucher.place_of_supply
+                    );
+                    egui::ComboBox::from_id_salt("v_pos_cb")
+                        .selected_text(pos_text)
+                        .show_ui(ui, |ui| {
+                            for (code, name) in INDIAN_STATES {
+                                if ui
+                                    .selectable_label(
+                                        self.draft_voucher.place_of_supply_code == *code,
+                                        format!("{} - {}", code, name),
+                                    )
+                                    .clicked()
+                                {
+                                    self.draft_voucher.place_of_supply_code = (*code).to_string();
+                                    self.draft_voucher.place_of_supply = (*name).to_string();
+                                    self.recalculate_draft_voucher();
+                                }
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Sales/Purchase Ledger:");
+                    let sp_name = comp
+                        .ledgers
+                        .iter()
+                        .find(|l| l.id == self.draft_voucher.sales_or_purchase_ledger_id)
+                        .map(|l| l.name.clone())
+                        .unwrap_or_else(|| "Select Ledger".into());
+                    egui::ComboBox::from_id_salt("v_sp_cb")
+                        .selected_text(sp_name)
+                        .show_ui(ui, |ui| {
+                            for l in &comp.ledgers {
+                                if ui
+                                    .selectable_label(
+                                        l.id == self.draft_voucher.sales_or_purchase_ledger_id,
+                                        &l.name,
+                                    )
+                                    .clicked()
+                                {
+                                    self.draft_voucher.sales_or_purchase_ledger_id = l.id.clone();
+                                    self.recalculate_draft_voucher();
+                                }
+                            }
+                        });
+
+                    let inter = is_inter_state(&comp.state_code, &self.draft_voucher.place_of_supply_code);
+                    ui.label("Supply Type:");
+                    ui.label(
+                        RichText::new(if inter {
+                            "Inter-State (IGST)"
+                        } else {
+                            "Intra-State (CGST + SGST)"
+                        })
+                        .strong()
+                        .color(Color32::from_rgb(14, 92, 148)),
+                    );
+                    ui.end_row();
+                }
+            });
+
+        ui.add_space(8.0);
+
+        if self.draft_voucher.mode == VoucherMode::ItemInvoice
+            && self.draft_voucher.voucher_type.supports_items()
+        {
+            ui.label(RichText::new("Item Allocation & GST Calculation").strong());
+            let mut remove_idx = None;
+            let mut changed = false;
+
+            egui::Grid::new("v_items_grid")
+                .striped(true)
+                .num_columns(9)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Stock Item").strong());
+                    ui.label(RichText::new("HSN/SAC").strong());
+                    ui.label(RichText::new("Qty").strong());
+                    ui.label(RichText::new("Rate").strong());
+                    ui.label(RichText::new("Disc%").strong());
+                    ui.label(RichText::new("GST%").strong());
+                    ui.label(RichText::new("Taxable").strong());
+                    ui.label(RichText::new("Total").strong());
+                    ui.label("");
+                    ui.end_row();
+
+                    for (idx, line) in self.draft_voucher.items.iter_mut().enumerate() {
+                        egui::ComboBox::from_id_salt(format!("item_cb_{}", idx))
+                            .selected_text(&line.description)
+                            .width(190.0)
+                            .show_ui(ui, |ui| {
+                                for it in &comp.stock_items {
+                                    if ui.selectable_label(it.id == line.stock_item_id, &it.name).clicked() {
+                                        line.stock_item_id = it.id.clone();
+                                        line.description = it.name.clone();
+                                        line.hsn_sac = it.hsn_sac.clone();
+                                        line.unit = it.unit.clone();
+                                        line.godown = it.godown.clone();
+                                        line.gst_rate = it.gst_rate;
+                                        line.rate = it.standard_selling_price;
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        if ui.add(egui::TextEdit::singleline(&mut line.hsn_sac).desired_width(70.0)).changed() {
+                            changed = true;
+                        }
+                        if ui.add(egui::DragValue::new(&mut line.qty).speed(0.5).range(0.0..=100000.0)).changed() {
+                            changed = true;
+                        }
+                        if ui.add(egui::DragValue::new(&mut line.rate).speed(10.0).range(0.0..=10_000_000.0)).changed() {
+                            changed = true;
+                        }
+                        if ui.add(egui::DragValue::new(&mut line.discount_pct).speed(0.5).range(0.0..=100.0)).changed() {
+                            changed = true;
+                        }
+                        if ui.add(egui::DragValue::new(&mut line.gst_rate).speed(0.5).range(0.0..=28.0)).changed() {
+                            changed = true;
+                        }
+                        ui.label(format!("{:.2}", line.taxable_value));
+                        ui.label(RichText::new(format!("{:.2}", line.total)).strong());
+                        if ui.button("✕").clicked() {
+                            remove_idx = Some(idx);
+                        }
+                        ui.end_row();
+                    }
+                });
+
+            if let Some(idx) = remove_idx {
+                self.draft_voucher.items.remove(idx);
+                changed = true;
+            }
+            if ui.button("+ Add Item Line").clicked() {
+                if let Some(it) = comp.stock_items.first() {
+                    self.draft_voucher.items.push(VoucherItemLine {
+                        stock_item_id: it.id.clone(),
+                        description: it.name.clone(),
+                        hsn_sac: it.hsn_sac.clone(),
+                        godown: it.godown.clone(),
+                        qty: 1.0,
+                        unit: it.unit.clone(),
+                        rate: it.standard_selling_price,
+                        discount_pct: 0.0,
+                        taxable_value: 0.0,
+                        gst_rate: it.gst_rate,
+                        cgst: 0.0,
+                        sgst: 0.0,
+                        igst: 0.0,
+                        cess: 0.0,
+                        total: 0.0,
+                    });
+                    changed = true;
+                }
+            }
+            if changed {
+                self.recalculate_draft_voucher();
+            }
+        } else {
+            ui.label(RichText::new("Double-Entry Ledger Lines (Dr / Cr)").strong());
+            let mut remove_idx = None;
+            let mut changed = false;
+            egui::Grid::new("v_entries_grid")
+                .striped(true)
+                .num_columns(5)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Dr/Cr").strong());
+                    ui.label(RichText::new("Ledger").strong());
+                    ui.label(RichText::new("Amount").strong());
+                    ui.label(RichText::new("Cost Centre").strong());
+                    ui.label("");
+                    ui.end_row();
+
+                    for (idx, entry) in self.draft_voucher.entries.iter_mut().enumerate() {
+                        if ui.button(entry.drcr.label()).clicked() {
+                            entry.drcr = match entry.drcr {
+                                DrCr::Dr => DrCr::Cr,
+                                DrCr::Cr => DrCr::Dr,
+                            };
+                            changed = true;
+                        }
+                        let lname = comp
+                            .ledgers
+                            .iter()
+                            .find(|l| l.id == entry.ledger_id)
+                            .map(|l| l.name.clone())
+                            .unwrap_or_else(|| "Select".into());
+                        egui::ComboBox::from_id_salt(format!("ent_cb_{}", idx))
+                            .selected_text(lname)
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                for l in &comp.ledgers {
+                                    if ui.selectable_label(l.id == entry.ledger_id, &l.name).clicked() {
+                                        entry.ledger_id = l.id.clone();
+                                    }
+                                }
+                            });
+                        if ui.add(egui::DragValue::new(&mut entry.amount).speed(50.0).range(0.0..=100_000_000.0)).changed() {
+                            changed = true;
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut entry.cost_centre).desired_width(120.0));
+                        if ui.button("✕").clicked() {
+                            remove_idx = Some(idx);
+                        }
+                        ui.end_row();
+                    }
+                });
+            if let Some(idx) = remove_idx {
+                self.draft_voucher.entries.remove(idx);
+                changed = true;
+            }
+            if ui.button("+ Add Ledger Line").clicked() {
+                let lid = comp.ledgers.first().map(|l| l.id.clone()).unwrap_or_default();
+                self.draft_voucher.entries.push(VoucherLedgerEntry {
+                    ledger_id: lid,
+                    drcr: DrCr::Cr,
+                    amount: 0.0,
+                    cost_centre: String::new(),
+                });
+                changed = true;
+            }
+            if changed {
+                self.recalculate_draft_voucher();
+            }
+        }
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label("Narration:");
+            ui.add(egui::TextEdit::singleline(&mut self.draft_voucher.narration).desired_width(420.0));
+        });
+        ui.add_space(6.0);
+
+        // Totals + UPI QR preview for Sales
+        ui.horizontal(|ui| {
+            egui::Frame::group(ui.style())
+                .fill(Color32::WHITE)
+                .inner_margin(10.0)
+                .show(ui, |ui| {
+                    ui.label(format!("Taxable: ₹ {:.2}", self.draft_voucher.total_taxable));
+                    if self.draft_voucher.total_igst > 0.0 {
+                        ui.label(format!("IGST: ₹ {:.2}", self.draft_voucher.total_igst));
+                    } else {
+                        ui.label(format!(
+                            "CGST: ₹ {:.2}  |  SGST: ₹ {:.2}",
+                            self.draft_voucher.total_cgst, self.draft_voucher.total_sgst
+                        ));
+                    }
+                    ui.label(
+                        RichText::new(format!("Grand Total: ₹ {:.2}", self.draft_voucher.grand_total))
+                            .size(16.0)
+                            .strong()
+                            .color(Color32::from_rgb(14, 92, 148)),
+                    );
+                    ui.label(
+                        RichText::new(amount_in_indian_words(
+                            self.draft_voucher.grand_total,
+                            &comp.currency_formal_name,
+                            &comp.sub_unit,
+                        ))
+                        .small(),
+                    );
+                });
+
+            if self.draft_voucher.voucher_type == VoucherType::Sales {
+                if let Some(bank) = comp.bank_accounts.first() {
+                    if !bank.upi_id.is_empty() {
+                        let uri = build_upi_uri(
+                            bank,
+                            self.draft_voucher.grand_total,
+                            &self.draft_voucher.voucher_number,
+                            "Invoice Payment",
+                        );
+                        if let Some(tex) = self.get_qr_texture(ctx, &uri) {
+                            egui::Frame::group(ui.style())
+                                .fill(Color32::WHITE)
+                                .inner_margin(6.0)
+                                .show(ui, |ui| {
+                                    ui.vertical_centered(|ui| {
+                                        ui.image((tex.id(), Vec2::splat(88.0)));
+                                        ui.label(RichText::new(format!("UPI: {}", bank.upi_id)).small());
+                                    });
+                                });
+                        }
+                    }
+                }
+            }
+        });
+
+        if comp.features.bill_wise_entry && !self.draft_voucher.party_ledger_id.is_empty() {
+            ui.add_space(6.0);
+            egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(8.0).show(ui, |ui| {
+                ui.label(RichText::new("Bill-wise Allocations (New Ref / Agst Ref / Advance / On Account)").strong());
+                let party_id = self.draft_voucher.party_ledger_id.clone();
+                let pending_bills = get_pending_bills_for_ledger(&comp, &party_id, &self.draft_voucher.date);
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("bill_ref_type")
+                        .selected_text(self.draft_bill_ref.label())
+                        .show_ui(ui, |ui| {
+                            for rt in BillReferenceType::all() {
+                                ui.selectable_value(&mut self.draft_bill_ref, *rt, rt.label());
+                            }
+                        });
+                    if self.draft_bill_ref == BillReferenceType::AgstRef && !pending_bills.is_empty() {
+                        egui::ComboBox::from_id_salt("bill_pending_pick")
+                            .selected_text(if self.draft_bill_name.is_empty() { "Pick Pending Bill..." } else { &self.draft_bill_name })
+                            .show_ui(ui, |ui| {
+                                for pb in &pending_bills {
+                                    if ui.selectable_label(self.draft_bill_name == pb.bill_name, format!("{} (Due ₹ {:.2})", pb.bill_name, pb.pending_amount)).clicked() {
+                                        self.draft_bill_name = pb.bill_name.clone();
+                                        self.draft_bill_amount = format!("{:.2}", pb.pending_amount);
+                                    }
+                                }
+                            });
+                    }
+                    ui.label("Bill Ref:");
+                    ui.add(egui::TextEdit::singleline(&mut self.draft_bill_name).desired_width(110.0));
+                    ui.label("Credit Days:");
+                    ui.add(egui::TextEdit::singleline(&mut self.draft_bill_days).desired_width(45.0));
+                    ui.label("Amount:");
+                    ui.add(egui::TextEdit::singleline(&mut self.draft_bill_amount).desired_width(85.0));
+                    if ui.button("+ Add Bill Ref").clicked() {
+                        let bname = if self.draft_bill_name.trim().is_empty() {
+                            self.draft_voucher.voucher_number.clone()
+                        } else {
+                            self.draft_bill_name.trim().to_string()
+                        };
+                        let days: u32 = self.draft_bill_days.trim().parse().unwrap_or(0);
+                        let amt: f64 = self.draft_bill_amount.trim().parse().unwrap_or(self.draft_voucher.grand_total);
+                        let due = chrono::NaiveDate::parse_from_str(&self.draft_voucher.date, "%Y-%m-%d")
+                            .map(|d| (d + chrono::Duration::days(days as i64)).format("%Y-%m-%d").to_string())
+                            .unwrap_or_else(|_| self.draft_voucher.date.clone());
+                        let drcr = match self.draft_voucher.voucher_type {
+                            VoucherType::Sales | VoucherType::DebitNote | VoucherType::Payment => DrCr::Dr,
+                            _ => DrCr::Cr,
+                        };
+                        self.draft_voucher.bill_allocations.push(BillAllocation {
+                            ledger_id: party_id.clone(),
+                            bill_name: bname,
+                            reference_type: self.draft_bill_ref,
+                            credit_period_days: days,
+                            due_date: due,
+                            amount: amt,
+                            drcr,
+                        });
+                        self.draft_bill_name.clear();
+                        self.draft_bill_amount.clear();
+                    }
+                });
+                let mut remove_idx: Option<usize> = None;
+                for (i, ba) in self.draft_voucher.bill_allocations.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} | {} | Due: {} | ₹ {:.2} {}", ba.reference_type.label(), ba.bill_name, ba.due_date, ba.amount, ba.drcr.label()));
+                        if ui.small_button("✖").clicked() {
+                            remove_idx = Some(i);
+                        }
+                    });
+                }
+                if let Some(ri) = remove_idx {
+                    self.draft_voucher.bill_allocations.remove(ri);
+                }
+            });
+        }
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui
+                .button(RichText::new("✔ Accept & Save Voucher (Ctrl+A)").strong())
+                .clicked()
+            {
+                self.save_draft_voucher();
+            }
+            if ui.button("🖨 Save & Preview PDF").clicked() {
+                self.save_draft_voucher();
+                self.navigate(Screen::InvoicePreview);
+            }
+            if ui.button("Clear / Reset").clicked() {
+                self.reset_draft_voucher(self.draft_voucher.voucher_type);
+            }
+        });
+    }
+
+    fn draw_day_book(&mut self, ui: &mut Ui) {
+        ui.heading("Day Book — All Recorded Vouchers");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Excel Export From:");
+            ui.add(egui::TextEdit::singleline(&mut self.excel_from_date).desired_width(90.0));
+            ui.label("To:");
+            ui.add(egui::TextEdit::singleline(&mut self.excel_to_date).desired_width(90.0));
+            if ui.button("📊 Export Invoices to Excel (.xlsx)").clicked() {
+                let comp = self.active_company();
+                let out_path = PathBuf::from(&self.export_dir).join(format!(
+                    "Invoices_{}_to_{}.xlsx",
+                    self.excel_from_date, self.excel_to_date
+                ));
+                match export_invoices_to_excel(
+                    &out_path,
+                    comp,
+                    &self.excel_from_date,
+                    &self.excel_to_date,
+                ) {
+                    Ok(n) => self.set_status(
+                        format!("Exported {} invoices to {}", n, out_path.display()),
+                        false,
+                    ),
+                    Err(e) => self.set_status(e, true),
+                }
+            }
+            if ui.button("📥 Import PDF Invoice -> Journal").clicked() {
+                self.navigate(Screen::PdfImport);
+            }
+        });
+        ui.separator();
+        let comp = self.active_company().clone();
+        let mut action_load: Option<Voucher> = None;
+        let mut action_preview: Option<String> = None;
+        let mut action_delete: Option<String> = None;
+
+        egui::Grid::new("daybook_grid")
+            .striped(true)
+            .num_columns(7)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label(RichText::new("Date").strong());
+                ui.label(RichText::new("Particulars").strong());
+                ui.label(RichText::new("Vch Type").strong());
+                ui.label(RichText::new("Vch No.").strong());
+                ui.label(RichText::new("Status").strong());
+                ui.label(RichText::new("Amount (₹)").strong());
+                ui.label(RichText::new("Actions").strong());
+                ui.end_row();
+
+                for v in &comp.vouchers {
+                    let party = comp
+                        .ledgers
+                        .iter()
+                        .find(|l| l.id == v.party_ledger_id)
+                        .map(|l| l.name.as_str())
+                        .unwrap_or("Journal / Misc");
+                    ui.label(&v.date);
+                    ui.label(party);
+                    ui.label(v.voucher_type.label());
+                    ui.label(&v.voucher_number);
+                    let st = if v.is_cancelled {
+                        "Cancelled"
+                    } else if v.is_optional {
+                        "Optional"
+                    } else if v.is_post_dated {
+                        "Post-Dated"
+                    } else {
+                        "Posted"
+                    };
+                    ui.label(st);
+                    ui.label(format!("{:.2}", v.grand_total));
+                    ui.horizontal(|ui| {
+                        if ui.button("Alter").clicked() {
+                            action_load = Some(v.clone());
+                        }
+                        if ui.button("PDF/QR").clicked() {
+                            action_preview = Some(v.id.clone());
+                        }
+                        if ui.button("Del").clicked() {
+                            action_delete = Some(v.id.clone());
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+
+        if let Some(v) = action_load {
+            self.editing_voucher_id = Some(v.id.clone());
+            self.draft_voucher = v;
+            self.navigate(Screen::VoucherEntry);
+        }
+        if let Some(vid) = action_preview {
+            self.preview_voucher_id = Some(vid);
+            self.navigate(Screen::InvoicePreview);
+        }
+        if let Some(vid) = action_delete {
+            self.active_company_mut().vouchers.retain(|v| v.id != vid);
+            self.persist();
+            self.set_status("Voucher deleted", false);
+        }
+    }
+
+    fn draw_masters(&mut self, ui: &mut Ui) {
+        ui.heading("Masters Management (Chart of Accounts, Inventory & Statutory)");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.master_tab, 0, "Ledgers");
+            ui.selectable_value(&mut self.master_tab, 1, "Stock Items (HSN/GST)");
+            ui.selectable_value(&mut self.master_tab, 2, "Groups & Cost Centres");
+            ui.selectable_value(&mut self.master_tab, 3, "Employees (Payroll)");
+        });
+        ui.separator();
+
+        let comp = self.active_company().clone();
+        match self.master_tab {
+            0 => {
+                egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(8.0).show(ui, |ui| {
+                    ui.label(RichText::new("Create New Ledger").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Name:");
+                        ui.text_edit_singleline(&mut self.new_ledger_name);
+                        ui.label("Under Group:");
+                        egui::ComboBox::from_id_salt("ml_grp")
+                            .selected_text(&self.new_ledger_group)
+                            .show_ui(ui, |ui| {
+                                for g in &comp.groups {
+                                    if ui.selectable_label(self.new_ledger_group == g.name, &g.name).clicked() {
+                                        self.new_ledger_group = g.name.clone();
+                                    }
+                                }
+                            });
+                        ui.label("GSTIN:");
+                        ui.add(egui::TextEdit::singleline(&mut self.new_ledger_gstin).desired_width(130.0));
+                        ui.label("State:");
+                        egui::ComboBox::from_id_salt("ml_st")
+                            .selected_text(format!(
+                                "{}-{}",
+                                INDIAN_STATES[self.new_ledger_state_idx].0,
+                                INDIAN_STATES[self.new_ledger_state_idx].1
+                            ))
+                            .show_ui(ui, |ui| {
+                                for (i, (c, n)) in INDIAN_STATES.iter().enumerate() {
+                                    if ui.selectable_label(self.new_ledger_state_idx == i, format!("{}-{}", c, n)).clicked() {
+                                        self.new_ledger_state_idx = i;
+                                    }
+                                }
+                            });
+                        ui.label("Op. Bal:");
+                        ui.add(egui::TextEdit::singleline(&mut self.new_ledger_opening).desired_width(75.0));
+                        if ui.button(self.new_ledger_drcr.label()).clicked() {
+                            self.new_ledger_drcr = match self.new_ledger_drcr {
+                                DrCr::Dr => DrCr::Cr,
+                                DrCr::Cr => DrCr::Dr,
+                            };
+                        }
+                        ui.checkbox(&mut self.new_ledger_billwise, "Bill-by-Bill");
+                        if ui.button("+ Create Ledger").clicked() {
+                            if let Err(e) = validate_gstin(&self.new_ledger_gstin) {
+                                self.set_status(e, true);
+                            } else if !self.new_ledger_name.trim().is_empty() {
+                                let (sc, sn) = INDIAN_STATES[self.new_ledger_state_idx];
+                                let op: f64 = self.new_ledger_opening.trim().parse().unwrap_or(0.0);
+                                let l = Ledger {
+                                    id: format!("l_{}", chrono::Utc::now().timestamp_millis()),
+                                    name: self.new_ledger_name.trim().into(),
+                                    group: self.new_ledger_group.clone(),
+                                    opening_balance: op,
+                                    opening_drcr: self.new_ledger_drcr,
+                                    gstin: self.new_ledger_gstin.trim().to_uppercase(),
+                                    state: sn.into(),
+                                    state_code: sc.into(),
+                                    pan: String::new(),
+                                    address: self.new_ledger_addr.clone(),
+                                    phone: String::new(),
+                                    email: String::new(),
+                                    credit_limit: 0.0,
+                                    gst_rate: 0.0,
+                                    is_bank_ledger: self.new_ledger_group == "Bank Accounts",
+                                    maintain_bill_by_bill: self.new_ledger_billwise,
+                                    default_credit_days: if self.new_ledger_billwise { 30 } else { 0 },
+                                };
+                                self.active_company_mut().ledgers.push(l);
+                                self.persist();
+                                self.new_ledger_name.clear();
+                                self.new_ledger_gstin.clear();
+                                self.set_status("Ledger created", false);
+                            }
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("📤 Export Ledgers to Tally XML").clicked() {
+                        let xml = export_ledgers_to_xml(&comp);
+                        let p = PathBuf::from(&self.export_dir).join("TCraft_Ledgers_Tally.xml");
+                        match std::fs::write(&p, xml) {
+                            Ok(()) => self.set_status(format!("Exported Tally XML to {}", p.display()), false),
+                            Err(e) => self.set_status(e.to_string(), true),
+                        }
+                    }
+                    if ui.button("📥 Import Ledgers from Tally XML...").clicked() {
+                        if let Some(file) = rfd::FileDialog::new().add_filter("XML", &["xml"]).pick_file() {
+                            match std::fs::read_to_string(&file) {
+                                Ok(xml) => match import_ledgers_from_xml(self.active_company_mut(), &xml) {
+                                    Ok(cnt) => {
+                                        self.persist();
+                                        self.set_status(format!("Imported {} ledgers from Tally XML", cnt), false);
+                                    }
+                                    Err(e) => self.set_status(e, true),
+                                },
+                                Err(e) => self.set_status(e.to_string(), true),
+                            }
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                let mut open_stmt_id: Option<String> = None;
+                egui::Grid::new("ledgers_tbl").striped(true).num_columns(6).spacing([14.0, 5.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Ledger Name").strong());
+                    ui.label(RichText::new("Group").strong());
+                    ui.label(RichText::new("GSTIN").strong());
+                    ui.label(RichText::new("State").strong());
+                    ui.label(RichText::new("Closing Balance").strong());
+                    ui.label(RichText::new("Action").strong());
+                    ui.end_row();
+                    for l in &comp.ledgers {
+                        let (bal, dc) = ledger_closing_balance(&comp, l);
+                        ui.label(&l.name);
+                        ui.label(&l.group);
+                        ui.label(if l.gstin.is_empty() { "-" } else { &l.gstin });
+                        ui.label(format!("{} ({})", l.state, l.state_code));
+                        ui.label(format!("₹ {:.2} {}", bal, dc.label()));
+                        if ui.small_button("📑 Statement").clicked() {
+                            open_stmt_id = Some(l.id.clone());
+                        }
+                        ui.end_row();
+                    }
+                });
+                if let Some(lid) = open_stmt_id {
+                    self.stmt_ledger_id = lid;
+                    self.navigate(Screen::LedgerStatement);
+                }
+            }
+            1 => {
+                egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(8.0).show(ui, |ui| {
+                    ui.label(RichText::new("Create New Stock Item").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Name:");
+                        ui.text_edit_singleline(&mut self.new_item_name);
+                        ui.label("HSN/SAC:");
+                        ui.add(egui::TextEdit::singleline(&mut self.new_item_hsn).desired_width(80.0));
+                        ui.label("GST %:");
+                        ui.add(egui::TextEdit::singleline(&mut self.new_item_gst).desired_width(45.0));
+                        ui.label("Selling Rate:");
+                        ui.add(egui::TextEdit::singleline(&mut self.new_item_rate).desired_width(75.0));
+                        ui.label("Op. Qty:");
+                        ui.add(egui::TextEdit::singleline(&mut self.new_item_qty).desired_width(55.0));
+                        if ui.button("+ Create Stock Item").clicked() && !self.new_item_name.trim().is_empty() {
+                            let gst: f64 = self.new_item_gst.parse().unwrap_or(18.0);
+                            let rate: f64 = self.new_item_rate.parse().unwrap_or(0.0);
+                            let qty: f64 = self.new_item_qty.parse().unwrap_or(0.0);
+                            let item = StockItem {
+                                id: format!("item_{}", chrono::Utc::now().timestamp_millis()),
+                                name: self.new_item_name.trim().into(),
+                                group: "Electronics".into(),
+                                category: "Standard".into(),
+                                unit: self.new_item_unit.clone(),
+                                godown: self.new_item_godown.clone(),
+                                hsn_sac: self.new_item_hsn.trim().into(),
+                                taxability: Taxability::Taxable,
+                                gst_rate: gst,
+                                cess_rate: 0.0,
+                                opening_qty: qty,
+                                opening_rate: rate * 0.8,
+                                standard_selling_price: rate,
+                                is_service: false,
+                            };
+                            self.active_company_mut().stock_items.push(item);
+                            self.persist();
+                            self.new_item_name.clear();
+                            self.set_status("Stock Item created", false);
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                egui::Grid::new("items_tbl").striped(true).num_columns(6).spacing([14.0, 5.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Item Name").strong());
+                    ui.label(RichText::new("HSN/SAC").strong());
+                    ui.label(RichText::new("GST %").strong());
+                    ui.label(RichText::new("Unit").strong());
+                    ui.label(RichText::new("Godown").strong());
+                    ui.label(RichText::new("Selling Price").strong());
+                    ui.end_row();
+                    for it in &comp.stock_items {
+                        ui.label(&it.name);
+                        ui.label(&it.hsn_sac);
+                        ui.label(format!("{:.0}%", it.gst_rate));
+                        ui.label(&it.unit);
+                        ui.label(&it.godown);
+                        ui.label(format!("₹ {:.2}", it.standard_selling_price));
+                        ui.end_row();
+                    }
+                });
+            }
+            2 => {
+                egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(8.0).show(ui, |ui| {
+                    ui.label(RichText::new("Create Custom Account Group").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Group Name:");
+                        ui.text_edit_singleline(&mut self.new_group_name);
+                        ui.label("Under Parent:");
+                        egui::ComboBox::from_id_salt("ng_parent")
+                            .selected_text(&self.new_group_parent)
+                            .show_ui(ui, |ui| {
+                                for g in &comp.groups {
+                                    if ui.selectable_label(self.new_group_parent == g.name, &g.name).clicked() {
+                                        self.new_group_parent = g.name.clone();
+                                    }
+                                }
+                            });
+                        if ui.button("+ Create Group").clicked() && !self.new_group_name.trim().is_empty() {
+                            let name = self.new_group_name.trim().to_string();
+                            let exists = comp.groups.iter().any(|g| g.name.eq_ignore_ascii_case(&name));
+                            if exists {
+                                self.set_status("Account Group already exists", true);
+                            } else {
+                                let parent_info = comp.groups.iter().find(|g| g.name == self.new_group_parent);
+                                let nature = parent_info.map(|p| p.nature).unwrap_or(GroupNature::Expenses);
+                                let is_gp = parent_info.map(|p| p.is_gross_profit).unwrap_or(false);
+                                let parent_name = self.new_group_parent.clone();
+                                self.active_company_mut().groups.push(AccountGroup {
+                                    name,
+                                    parent: parent_name,
+                                    nature,
+                                    is_gross_profit: is_gp,
+                                });
+                                self.persist();
+                                self.new_group_name.clear();
+                                self.set_status("Custom Account Group created", false);
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.label(RichText::new("Create Unit of Measure (UOM)").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Symbol:");
+                        ui.add(egui::TextEdit::singleline(&mut self.new_uom_symbol).desired_width(70.0));
+                        ui.label("Formal Name:");
+                        ui.add(egui::TextEdit::singleline(&mut self.new_uom_formal).desired_width(120.0));
+                        ui.label("UQC:");
+                        ui.add(egui::TextEdit::singleline(&mut self.new_uom_uqc).desired_width(100.0));
+                        if ui.button("+ Create Unit").clicked() && !self.new_uom_symbol.trim().is_empty() {
+                            let sym = self.new_uom_symbol.trim().to_uppercase();
+                            let formal = if self.new_uom_formal.trim().is_empty() { sym.clone() } else { self.new_uom_formal.trim().to_string() };
+                            let uqc = if self.new_uom_uqc.trim().is_empty() { sym.clone() } else { self.new_uom_uqc.trim().to_uppercase() };
+                            self.active_company_mut().units.push(UnitOfMeasure {
+                                symbol: sym,
+                                formal_name: formal,
+                                uqc,
+                                decimal_places: 2,
+                            });
+                            self.persist();
+                            self.new_uom_symbol.clear();
+                            self.new_uom_formal.clear();
+                            self.new_uom_uqc.clear();
+                            self.set_status("Unit of Measure created", false);
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("{} Primary & Custom Account Groups", comp.groups.len())).strong());
+                egui::Grid::new("grp_tbl").striped(true).num_columns(3).spacing([16.0, 4.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Group Name").strong());
+                    ui.label(RichText::new("Parent").strong());
+                    ui.label(RichText::new("Nature").strong());
+                    ui.end_row();
+                    for g in &comp.groups {
+                        ui.label(&g.name);
+                        ui.label(&g.parent);
+                        ui.label(format!("{:?}", g.nature));
+                        ui.end_row();
+                    }
+                });
+            }
+            _ => {
+                self.draw_payroll_inner(ui);
+            }
+        }
+    }
+
+    fn draw_balance_sheet(&mut self, ui: &mut Ui) {
+        let comp = self.active_company();
+        let fin = compute_financials(comp, self.include_post_dated);
+        ui.horizontal(|ui| {
+            ui.heading("Balance Sheet");
+            ui.checkbox(&mut self.include_post_dated, "Include Post-Dated Vouchers");
+            ui.selectable_value(&mut self.bs_vertical_format, false, "Horizontal (T-Format)");
+            ui.selectable_value(&mut self.bs_vertical_format, true, "Vertical (Schedule III)");
+        });
+        ui.separator();
+
+        if !self.bs_vertical_format {
+            ui.columns(2, |cols| {
+                egui::Frame::group(cols[0].style()).fill(Color32::WHITE).inner_margin(10.0).show(&mut cols[0], |ui| {
+                    ui.label(RichText::new("LIABILITIES").strong());
+                    ui.separator();
+                    for lb in &fin.trial_balance {
+                        if lb.nature == GroupNature::Liabilities && (lb.closing_cr - lb.closing_dr).abs() > 0.01 {
+                            ui.horizontal(|ui| {
+                                ui.label(&lb.ledger_name);
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(format!("₹ {:.2}", lb.closing_cr - lb.closing_dr));
+                                });
+                            });
+                        }
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Profit & Loss A/c").strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(format!("₹ {:.2}", fin.net_profit)).strong());
+                        });
+                    });
+                    ui.separator();
+                    ui.label(RichText::new(format!("Total Liabilities: ₹ {:.2}", fin.total_liabilities)).strong());
+                });
+
+                egui::Frame::group(cols[1].style()).fill(Color32::WHITE).inner_margin(10.0).show(&mut cols[1], |ui| {
+                    ui.label(RichText::new("ASSETS").strong());
+                    ui.separator();
+                    for lb in &fin.trial_balance {
+                        if lb.nature == GroupNature::Assets && (lb.closing_dr - lb.closing_cr).abs() > 0.01 {
+                            ui.horizontal(|ui| {
+                                ui.label(&lb.ledger_name);
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(format!("₹ {:.2}", lb.closing_dr - lb.closing_cr));
+                                });
+                            });
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Closing Stock-in-Hand").strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(format!("₹ {:.2}", fin.closing_stock_value)).strong());
+                        });
+                    });
+                    ui.separator();
+                    ui.label(RichText::new(format!("Total Assets: ₹ {:.2}", fin.total_assets)).strong());
+                });
+            });
+        } else {
+            egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(12.0).show(ui, |ui| {
+                ui.label(RichText::new("I. EQUITY AND LIABILITIES (Schedule III Vertical Format)").strong().color(Color32::from_rgb(14, 92, 148)));
+                ui.separator();
+                for lb in &fin.trial_balance {
+                    if lb.nature == GroupNature::Liabilities && (lb.closing_cr - lb.closing_dr).abs() > 0.01 {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{} ({})", lb.ledger_name, lb.group));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(format!("₹ {:.2}", lb.closing_cr - lb.closing_dr));
+                            });
+                        });
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Surplus — Profit & Loss A/c").strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("₹ {:.2}", fin.net_profit)).strong());
+                    });
+                });
+                ui.separator();
+                ui.label(RichText::new(format!("TOTAL EQUITY & LIABILITIES: ₹ {:.2}", fin.total_liabilities)).strong());
+                ui.add_space(12.0);
+                ui.label(RichText::new("II. ASSETS").strong().color(Color32::from_rgb(14, 92, 148)));
+                ui.separator();
+                for lb in &fin.trial_balance {
+                    if lb.nature == GroupNature::Assets && (lb.closing_dr - lb.closing_cr).abs() > 0.01 {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{} ({})", lb.ledger_name, lb.group));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(format!("₹ {:.2}", lb.closing_dr - lb.closing_cr));
+                            });
+                        });
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Inventories (Closing Stock-in-Hand)").strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("₹ {:.2}", fin.closing_stock_value)).strong());
+                    });
+                });
+                ui.separator();
+                ui.label(RichText::new(format!("TOTAL ASSETS: ₹ {:.2}", fin.total_assets)).strong());
+            });
+        }
+    }
+
+    fn draw_profit_loss(&mut self, ui: &mut Ui) {
+        let comp = self.active_company();
+        let fin = compute_financials(comp, self.include_post_dated);
+        ui.heading("Profit & Loss A/c (Trading & Income Statement)");
+        ui.separator();
+        ui.columns(2, |cols| {
+            egui::Frame::group(cols[0].style()).fill(Color32::WHITE).inner_margin(10.0).show(&mut cols[0], |ui| {
+                ui.label(RichText::new("DR — EXPENSES & OPENING STOCK").strong());
+                ui.separator();
+                ui.label(format!("Opening Stock: ₹ {:.2}", fin.opening_stock_value));
+                for lb in &fin.trial_balance {
+                    if lb.nature == GroupNature::Expenses && (lb.closing_dr - lb.closing_cr).abs() > 0.01 {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{} ({})", lb.ledger_name, lb.group));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(format!("₹ {:.2}", lb.closing_dr - lb.closing_cr));
+                            });
+                        });
+                    }
+                }
+                ui.separator();
+                ui.label(format!("Purchase Accounts: ₹ {:.2}", fin.purchase_total));
+                ui.label(format!("Direct Expenses: ₹ {:.2}", fin.direct_expense));
+                ui.label(format!("Indirect Expenses: ₹ {:.2}", fin.indirect_expense));
+            });
+
+            egui::Frame::group(cols[1].style()).fill(Color32::WHITE).inner_margin(10.0).show(&mut cols[1], |ui| {
+                ui.label(RichText::new("CR — INCOMES & CLOSING STOCK").strong());
+                ui.separator();
+                for lb in &fin.trial_balance {
+                    if lb.nature == GroupNature::Income && (lb.closing_cr - lb.closing_dr).abs() > 0.01 {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{} ({})", lb.ledger_name, lb.group));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(format!("₹ {:.2}", lb.closing_cr - lb.closing_dr));
+                            });
+                        });
+                    }
+                }
+                ui.label(format!("Closing Stock: ₹ {:.2}", fin.closing_stock_value));
+                ui.separator();
+                ui.label(format!("Sales Accounts: ₹ {:.2}", fin.sales_total));
+                ui.label(format!("Direct Incomes: ₹ {:.2}", fin.direct_income));
+                ui.label(format!("Indirect Incomes: ₹ {:.2}", fin.indirect_income));
+            });
+        });
+        ui.add_space(8.0);
+        egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Gross Profit: ₹ {:.2}", fin.gross_profit)).strong().size(14.0));
+                ui.add_space(24.0);
+                ui.label(RichText::new(format!("Net Profit: ₹ {:.2}", fin.net_profit)).strong().size(16.0).color(Color32::from_rgb(21, 128, 61)));
+            });
+        });
+    }
+
+    fn draw_trial_balance(&mut self, ui: &mut Ui) {
+        let comp = self.active_company();
+        let fin = compute_financials(comp, self.include_post_dated);
+        ui.heading("Trial Balance");
+        ui.separator();
+        egui::Grid::new("tb_grid").striped(true).num_columns(6).spacing([14.0, 5.0]).show(ui, |ui| {
+            ui.label(RichText::new("Particulars").strong());
+            ui.label(RichText::new("Group").strong());
+            ui.label(RichText::new("Opening Dr").strong());
+            ui.label(RichText::new("Opening Cr").strong());
+            ui.label(RichText::new("Closing Dr").strong());
+            ui.label(RichText::new("Closing Cr").strong());
+            ui.end_row();
+            for lb in &fin.trial_balance {
+                ui.label(&lb.ledger_name);
+                ui.label(&lb.group);
+                ui.label(format!("{:.2}", lb.opening_dr));
+                ui.label(format!("{:.2}", lb.opening_cr));
+                ui.label(format!("{:.2}", lb.closing_dr));
+                ui.label(format!("{:.2}", lb.closing_cr));
+                ui.end_row();
+            }
+            ui.label(RichText::new("Grand Total").strong());
+            ui.label("");
+            ui.label(RichText::new(format!("{:.2}", fin.total_opening_dr)).strong());
+            ui.label(RichText::new(format!("{:.2}", fin.total_opening_cr)).strong());
+            ui.label(RichText::new(format!("{:.2}", fin.total_closing_dr)).strong());
+            ui.label(RichText::new(format!("{:.2}", fin.total_closing_cr)).strong());
+            ui.end_row();
+        });
+    }
+
+    fn draw_stock_summary(&mut self, ui: &mut Ui) {
+        let comp = self.active_company();
+        let fin = compute_financials(comp, self.include_post_dated);
+        ui.heading("Stock Summary");
+        ui.separator();
+        egui::Grid::new("ss_grid").striped(true).num_columns(7).spacing([14.0, 5.0]).show(ui, |ui| {
+            ui.label(RichText::new("Stock Item").strong());
+            ui.label(RichText::new("HSN/SAC").strong());
+            ui.label(RichText::new("Opening").strong());
+            ui.label(RichText::new("Inwards").strong());
+            ui.label(RichText::new("Outwards").strong());
+            ui.label(RichText::new("Closing Qty").strong());
+            ui.label(RichText::new("Closing Value (₹)").strong());
+            ui.end_row();
+            for r in &fin.stock_summary {
+                ui.label(&r.name);
+                ui.label(&r.hsn_sac);
+                ui.label(format!("{:.1} {}", r.opening_qty, r.unit));
+                ui.label(format!("{:.1}", r.inward_qty));
+                ui.label(format!("{:.1}", r.outward_qty));
+                ui.label(RichText::new(format!("{:.1} {}", r.closing_qty, r.unit)).strong());
+                ui.label(RichText::new(format!("{:.2}", r.closing_value)).strong());
+                ui.end_row();
+            }
+        });
+    }
+
+    fn draw_ratio_analysis(&mut self, ui: &mut Ui) {
+        let comp = self.active_company();
+        let comp_name = comp.name.clone();
+        let fin = compute_financials(comp, self.include_post_dated);
+        ui.heading("Ratio Analysis");
+        ui.separator();
+        let working_capital = fin.current_assets - fin.current_liabilities;
+        let current_ratio = if fin.current_liabilities > 0.0 {
+            fin.current_assets / fin.current_liabilities
+        } else {
+            0.0
+        };
+        let quick_assets = (fin.current_assets - fin.closing_stock_value).max(0.0);
+        let quick_ratio = if fin.current_liabilities > 0.0 {
+            quick_assets / fin.current_liabilities
+        } else {
+            0.0
+        };
+        let debt_equity = if fin.capital_total > 0.0 {
+            fin.total_debt / fin.capital_total
+        } else {
+            0.0
+        };
+        let gp_pct = if fin.sales_total > 0.0 {
+            (fin.gross_profit / fin.sales_total) * 100.0
+        } else {
+            0.0
+        };
+        let np_pct = if fin.sales_total > 0.0 {
+            (fin.net_profit / fin.sales_total) * 100.0
+        } else {
+            0.0
+        };
+        let roi_pct = if fin.capital_total > 0.0 {
+            (fin.net_profit / fin.capital_total) * 100.0
+        } else {
+            0.0
+        };
+        let wc_turnover = if working_capital > 0.0 && fin.sales_total > 0.0 {
+            fin.sales_total / working_capital
+        } else {
+            0.0
+        };
+
+        ui.columns(2, |cols| {
+            egui::Frame::group(cols[0].style()).fill(Color32::WHITE).inner_margin(12.0).show(&mut cols[0], |ui| {
+                ui.label(RichText::new("PRINCIPAL GROUPS").strong().color(Color32::from_rgb(14, 92, 148)));
+                ui.separator();
+                ui.label(format!("Working Capital: ₹ {:.2}", working_capital));
+                ui.label(format!("Cash-in-Hand & Bank Balances: ₹ {:.2}", fin.cash_and_bank));
+                ui.label(format!("Sundry Debtors (Receivables): ₹ {:.2}", fin.debtors_total));
+                ui.label(format!("Sundry Creditors (Payables): ₹ {:.2}", fin.creditors_total));
+                ui.label(format!("Sales Accounts (Turnover): ₹ {:.2}", fin.sales_total));
+                ui.label(format!("Purchase Accounts: ₹ {:.2}", fin.purchase_total));
+                ui.label(format!("Total Assets: ₹ {:.2}", fin.total_assets));
+                ui.label(format!("Total Liabilities: ₹ {:.2}", fin.total_liabilities));
+            });
+
+            egui::Frame::group(cols[1].style()).fill(Color32::WHITE).inner_margin(12.0).show(&mut cols[1], |ui| {
+                ui.label(RichText::new("PRINCIPAL RATIOS").strong().color(Color32::from_rgb(14, 92, 148)));
+                ui.separator();
+                ui.label(format!("Current Ratio: {:.2} : 1  (Benchmark 2.00 : 1)", current_ratio));
+                ui.label(format!("Quick / Acid-Test Ratio: {:.2} : 1  (Benchmark 1.00 : 1)", quick_ratio));
+                ui.label(format!("Debt-to-Equity Ratio: {:.2} : 1", debt_equity));
+                ui.label(format!("Gross Profit %: {:.2}%", gp_pct));
+                ui.label(format!("Nett Profit %: {:.2}%", np_pct));
+                ui.label(format!("Return on Investment (ROI) %: {:.2}%", roi_pct));
+                ui.label(format!("Working Capital Turnover: {:.2} times", wc_turnover));
+            });
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui.button("🏢 View Group Company Consolidation").clicked() {
+                self.navigate(Screen::GroupCompany);
+            }
+            if ui.button("📥 Export Ratios Summary (JSON)").clicked() {
+                let summary = serde_json::json!({
+                    "company": comp_name,
+                    "working_capital": working_capital,
+                    "current_ratio": current_ratio,
+                    "quick_ratio": quick_ratio,
+                    "debt_to_equity": debt_equity,
+                    "gross_profit_pct": gp_pct,
+                    "net_profit_pct": np_pct,
+                    "roi_pct": roi_pct,
+                    "wc_turnover": wc_turnover,
+                    "debtors": fin.debtors_total,
+                    "creditors": fin.creditors_total,
+                });
+                match export_report_as_json(&summary, "TCraft_Ratio_Analysis", &PathBuf::from(&self.export_dir)) {
+                    Ok(p) => self.set_status(format!("Exported JSON to {}", p.display()), false),
+                    Err(e) => self.set_status(e, true),
+                }
+            }
+        });
+    }
+
+    fn draw_gst_returns(&mut self, ui: &mut Ui) {
+        let comp = self.active_company().clone();
+        ui.heading("Indian GST Compliance — GSTR-1, GSTR-3B & e-Invoice");
+        ui.horizontal(|ui| {
+            ui.label("Return Period Prefix (YYYY-MM or empty for all):");
+            ui.add(egui::TextEdit::singleline(&mut self.gst_period).desired_width(100.0));
+        });
+        ui.separator();
+
+        let gstr1 = compute_gstr1(&comp, &self.gst_period);
+        let gstr3b = compute_gstr3b(&comp, &self.gst_period);
+
+        ui.columns(2, |cols| {
+            egui::Frame::group(cols[0].style()).fill(Color32::WHITE).inner_margin(10.0).show(&mut cols[0], |ui| {
+                ui.label(RichText::new("GSTR-1 (Outward Supplies)").strong().size(14.0));
+                ui.separator();
+                ui.label(format!("B2B Invoices ({}): Taxable ₹ {:.2} | Tax ₹ {:.2}", gstr1.b2b_count, gstr1.b2b_taxable, gstr1.b2b_tax));
+                ui.label(format!("B2CL Invoices ({}): Taxable ₹ {:.2} | Tax ₹ {:.2}", gstr1.b2cl_count, gstr1.b2cl_taxable, gstr1.b2cl_tax));
+                ui.label(format!("B2CS Invoices ({}): Taxable ₹ {:.2} | Tax ₹ {:.2}", gstr1.b2cs_count, gstr1.b2cs_taxable, gstr1.b2cs_tax));
+                ui.label(format!("Credit/Debit Notes ({}): Taxable ₹ {:.2} | Tax ₹ {:.2}", gstr1.cdnr_count, gstr1.cdnr_taxable, gstr1.cdnr_tax));
+                if !gstr1.incomplete_vouchers.is_empty() {
+                    ui.separator();
+                    ui.colored_label(Color32::from_rgb(220, 38, 38), "Incomplete / Mismatched Vouchers:");
+                    for err in &gstr1.incomplete_vouchers {
+                        ui.label(format!("• {}", err));
+                    }
+                }
+                ui.add_space(6.0);
+                if ui.button("Export GSTR-1 JSON").clicked() {
+                    let p = PathBuf::from(&self.export_dir).join("GSTR1_export.json");
+                    if let Ok(j) = serde_json::to_string_pretty(&gstr1) {
+                        match std::fs::write(&p, j) {
+                            Ok(()) => self.set_status(format!("Exported GSTR-1 JSON to {}", p.display()), false),
+                            Err(e) => self.set_status(format!("Export failed: {}", e), true),
+                        }
+                    }
+                }
+            });
+
+            egui::Frame::group(cols[1].style()).fill(Color32::WHITE).inner_margin(10.0).show(&mut cols[1], |ui| {
+                ui.label(RichText::new("GSTR-3B (Monthly Tax & ITC Summary)").strong().size(14.0));
+                ui.separator();
+                ui.label(format!("3.1 Outward Taxable: ₹ {:.2}", gstr3b.outward_taxable));
+                ui.label(format!("    IGST: ₹ {:.2} | CGST: ₹ {:.2} | SGST: ₹ {:.2}", gstr3b.outward_igst, gstr3b.outward_cgst, gstr3b.outward_sgst));
+                ui.separator();
+                ui.label("4. Eligible ITC (Purchases):");
+                ui.label(format!("    IGST: ₹ {:.2} | CGST: ₹ {:.2} | SGST: ₹ {:.2}", gstr3b.itc_igst, gstr3b.itc_cgst, gstr3b.itc_sgst));
+                ui.separator();
+                ui.label(RichText::new("6.1 Net Tax Payable (After ITC):").strong());
+                ui.label(
+                    RichText::new(format!(
+                        "IGST: ₹ {:.2} | CGST: ₹ {:.2} | SGST: ₹ {:.2} | Cess: ₹ {:.2}",
+                        gstr3b.net_payable_igst, gstr3b.net_payable_cgst, gstr3b.net_payable_sgst, gstr3b.net_payable_cess
+                    ))
+                    .strong()
+                    .color(Color32::from_rgb(180, 83, 9)),
+                );
+            });
+        });
+
+        ui.add_space(10.0);
+        ui.label(RichText::new("HSN-wise Summary of Outward Supplies").strong());
+        egui::Grid::new("hsn_grid").striped(true).num_columns(7).spacing([12.0, 4.0]).show(ui, |ui| {
+            ui.label(RichText::new("HSN/SAC").strong());
+            ui.label(RichText::new("Qty").strong());
+            ui.label(RichText::new("GST%").strong());
+            ui.label(RichText::new("Taxable").strong());
+            ui.label(RichText::new("CGST").strong());
+            ui.label(RichText::new("SGST").strong());
+            ui.label(RichText::new("IGST").strong());
+            ui.end_row();
+            for r in &gstr1.hsn_rows {
+                ui.label(&r.hsn_sac);
+                ui.label(format!("{:.1} {}", r.total_qty, r.uqc));
+                ui.label(format!("{:.0}%", r.gst_rate));
+                ui.label(format!("{:.2}", r.taxable_value));
+                ui.label(format!("{:.2}", r.cgst));
+                ui.label(format!("{:.2}", r.sgst));
+                ui.label(format!("{:.2}", r.igst));
+                ui.end_row();
+            }
+        });
+    }
+
+    fn draw_banking(&mut self, ui: &mut Ui) {
+        ui.heading("Banking & Bank Reconciliation Statement (BRS — ICAI Standard)");
+        let comp = self.active_company().clone();
+        if self.brs_bank_ledger_id.is_empty() {
+            if let Some(bl) = comp.ledgers.iter().find(|l| l.group == "Bank Accounts") {
+                self.brs_bank_ledger_id = bl.id.clone();
+            }
+        }
+
+        ui.horizontal(|ui| {
+            ui.label("Bank Ledger:");
+            let b_name = comp
+                .ledgers
+                .iter()
+                .find(|l| l.id == self.brs_bank_ledger_id)
+                .map(|l| l.name.clone())
+                .unwrap_or_else(|| "All Bank Accounts".into());
+            egui::ComboBox::from_id_salt("brs_bank_cb")
+                .selected_text(b_name)
+                .show_ui(ui, |ui| {
+                    for l in comp.ledgers.iter().filter(|l| l.group == "Bank Accounts") {
+                        if ui.selectable_label(self.brs_bank_ledger_id == l.id, &l.name).clicked() {
+                            self.brs_bank_ledger_id = l.id.clone();
+                        }
+                    }
+                });
+        });
+        ui.separator();
+
+        let brs = compute_brs_summary(&comp, &self.brs_bank_ledger_id);
+        egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+            ui.label(RichText::new(format!("ICAI Bank Reconciliation Summary — {}", brs.bank_name)).strong());
+            ui.label(format!("Balance as per Company Books (Cash Book):           ₹ {:.2}", brs.balance_as_per_books));
+            ui.label(format!("(+) Add: Unpresented Cheques / Payments not cleared:  ₹ {:.2}", brs.unpresented_cheques_add));
+            ui.label(format!("(-) Less: Uncredited Deposits / Receipts not cleared: ₹ {:.2}", brs.uncredited_deposits_less));
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("(=) Balance as per Bank Statement (Pass Book): ₹ {:.2}", brs.balance_as_per_bank)).strong().size(14.0).color(Color32::from_rgb(14, 92, 148)));
+                if ui.button("📥 Export BRS PDF").clicked() {
+                    let p = PathBuf::from(&self.export_dir).join("TCraft_BRS_Statement.pdf");
+                    match export_brs_pdf(&p, &comp, &brs) {
+                        Ok(()) => self.set_status(format!("Exported BRS PDF to {}", p.display()), false),
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+        egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+            ui.label(RichText::new("Bank Statement Import (CSV) & Auto Reconciliation").strong());
+            ui.add(egui::TextEdit::multiline(&mut self.brs_csv_input).desired_rows(3).desired_width(640.0));
+            ui.horizontal(|ui| {
+                if ui.button("Load Sample Bank Statement").clicked() {
+                    self.brs_csv_input = "Date,Description,Instrument,Withdrawal,Deposit\n2026-11-21,CHQ-00412 Office Rent,CHQ-00412,35000.00,0\n2026-11-22,Bank SMS & Maintenance Charges,CHG-01,295.00,0\n".into();
+                    self.brs_stmt_rows = parse_bank_statement_csv(&self.brs_csv_input);
+                }
+                if ui.button("Parse CSV").clicked() && !self.brs_csv_input.trim().is_empty() {
+                    self.brs_stmt_rows = parse_bank_statement_csv(&self.brs_csv_input);
+                }
+                if ui.button("⚡ F8: Auto-Reconcile Statement").clicked() {
+                    let mut rows = self.brs_stmt_rows.clone();
+                    let matched = auto_reconcile_statement(self.active_company_mut(), &mut rows);
+                    self.brs_stmt_rows = rows;
+                    self.persist();
+                    self.set_status(format!("Auto-reconciled {} transaction(s)", matched), false);
+                }
+            });
+
+            if !self.brs_stmt_rows.is_empty() {
+                ui.separator();
+                let mut spot_idx: Option<usize> = None;
+                for (idx, r) in self.brs_stmt_rows.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} | {} | {} | W: {:.2} | D: {:.2}", r.date, r.description, r.instrument_no, r.withdrawal, r.deposit));
+                        if r.matched_voucher_id.is_some() {
+                            ui.colored_label(Color32::from_rgb(21, 128, 61), "✔ Linked");
+                        } else if ui.button("+ Spot Voucher").clicked() {
+                            spot_idx = Some(idx);
+                        }
+                    });
+                }
+                if let Some(i) = spot_idx {
+                    let bank_lid = self.brs_bank_ledger_id.clone();
+                    let mut row = self.brs_stmt_rows[i].clone();
+                    let vno = create_spot_voucher_from_statement(self.active_company_mut(), &mut row, &bank_lid);
+                    self.brs_stmt_rows[i] = row;
+                    self.persist();
+                    self.set_status(format!("Created & linked spot voucher {}", vno), false);
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+        let mut reconcile_id: Option<String> = None;
+        let mut unlink_id: Option<String> = None;
+
+        egui::Grid::new("brs_grid").striped(true).num_columns(6).spacing([12.0, 5.0]).show(ui, |ui| {
+            ui.label(RichText::new("Date").strong());
+            ui.label(RichText::new("Voucher").strong());
+            ui.label(RichText::new("Type").strong());
+            ui.label(RichText::new("Instrument / Ref").strong());
+            ui.label(RichText::new("Amount (₹)").strong());
+            ui.label(RichText::new("Bank Date (Reconcile / Unlink)").strong());
+            ui.end_row();
+
+            for v in &comp.vouchers {
+                if !matches!(v.voucher_type, VoucherType::Receipt | VoucherType::Payment | VoucherType::Contra) {
+                    continue;
+                }
+                ui.label(&v.date);
+                ui.label(&v.voucher_number);
+                ui.label(v.voucher_type.label());
+                ui.label(if v.cheque_no.is_empty() { "-" } else { &v.cheque_no });
+                ui.label(format!("{:.2}", v.grand_total));
+                if let Some(rd) = &v.reconciled_date {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(Color32::from_rgb(21, 128, 61), format!("✔ {}", rd));
+                        if ui.button("Unlink").clicked() {
+                            unlink_id = Some(v.id.clone());
+                        }
+                    });
+                } else if ui.button("F8: Reconcile Today").clicked() {
+                    reconcile_id = Some(v.id.clone());
+                }
+                ui.end_row();
+            }
+        });
+
+        if let Some(vid) = reconcile_id {
+            let d = self.active_date.clone();
+            if let Some(v) = self.active_company_mut().vouchers.iter_mut().find(|x| x.id == vid) {
+                v.reconciled_date = Some(d);
+            }
+            self.persist();
+            self.set_status("Bank transaction reconciled", false);
+        }
+        if let Some(vid) = unlink_id {
+            if let Some(v) = self.active_company_mut().vouchers.iter_mut().find(|x| x.id == vid) {
+                v.reconciled_date = None;
+                v.bank_ref.clear();
+            }
+            self.persist();
+            self.set_status("Bank transaction unlinked (reverted to unreconciled)", false);
+        }
+    }
+
+    fn draw_company_settings(&mut self, ctx: &Context, ui: &mut Ui) {
+        ui.heading(format!("Company Settings — {}", self.active_company().name));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.settings_tab, 0, "Identity & Dates");
+            ui.selectable_value(&mut self.settings_tab, 1, "F11: Features (GST/Inventory)");
+            ui.selectable_value(&mut self.settings_tab, 2, "F12: Security & Audit");
+            ui.selectable_value(&mut self.settings_tab, 3, "🏦 Bank Accounts & UPI QR");
+            ui.selectable_value(&mut self.settings_tab, 4, "⌨ Keyboard Shortcuts");
+        });
+        ui.separator();
+
+        match self.settings_tab {
+            4 => {
+                ui.label(RichText::new("Programmable Keyboard Shortcuts").strong());
+                ui.label("Customize any shortcut below and click Save Shortcuts.");
+                ui.add_space(6.0);
+                egui::Grid::new("sc_cfg_grid").striped(true).num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Action").strong());
+                    ui.label(RichText::new("Modifier").strong());
+                    ui.label(RichText::new("Key").strong());
+                    ui.label(RichText::new("Current").strong());
+                    ui.end_row();
+
+                    let keys = ["F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12","A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z"];
+                    let mods = ["None", "Ctrl", "Alt"];
+                    for (idx, b) in self.ws.shortcuts.iter_mut().enumerate() {
+                        ui.label(&b.label);
+                        egui::ComboBox::from_id_salt(format!("sc_mod_{}", idx))
+                            .selected_text(&b.modifier)
+                            .width(75.0)
+                            .show_ui(ui, |ui| {
+                                for m in mods {
+                                    ui.selectable_value(&mut b.modifier, m.to_string(), m);
+                                }
+                            });
+                        egui::ComboBox::from_id_salt(format!("sc_key_{}", idx))
+                            .selected_text(&b.key)
+                            .width(65.0)
+                            .show_ui(ui, |ui| {
+                                for k in keys {
+                                    ui.selectable_value(&mut b.key, k.to_string(), k);
+                                }
+                            });
+                        ui.label(RichText::new(b.display()).monospace().strong());
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("💾 Save Shortcuts").clicked() {
+                        self.persist();
+                        self.set_status("Custom keyboard shortcuts saved", false);
+                    }
+                    if ui.button("↺ Reset to Defaults").clicked() {
+                        self.ws.shortcuts = default_shortcuts();
+                        self.persist();
+                        self.set_status("Shortcuts reset to TCraft defaults", false);
+                    }
+                });
+                return;
+            }
+            0 => {
+                let mut export_dir = self.export_dir.clone();
+                ui.horizontal(|ui| {
+                    ui.label("Default PDF / Excel Export Folder:");
+                    ui.add(egui::TextEdit::singleline(&mut export_dir).desired_width(300.0));
+                    if ui.button("📁 Browse OS Folder...").clicked() {
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            export_dir = folder.to_string_lossy().to_string();
+                        }
+                    }
+                });
+                self.export_dir = export_dir.clone();
+                self.ws.default_export_dir = export_dir;
+                ui.separator();
+                let comp = self.active_company_mut();
+                egui::Grid::new("cs_id_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    ui.label("Company Name:");
+                    ui.text_edit_singleline(&mut comp.name);
+                    ui.end_row();
+                    ui.label("Mailing Name:");
+                    ui.text_edit_singleline(&mut comp.mailing_name);
+                    ui.end_row();
+                    ui.label("Address:");
+                    if comp.addresses.is_empty() {
+                        comp.addresses.push(String::new());
+                    }
+                    ui.text_edit_singleline(&mut comp.addresses[0]);
+                    ui.end_row();
+                    ui.label("State & GST Code:");
+                    egui::ComboBox::from_id_salt("cs_state")
+                        .selected_text(format!("{} - {}", comp.state_code, comp.state))
+                        .show_ui(ui, |ui| {
+                            for (code, name) in INDIAN_STATES {
+                                if ui.selectable_label(comp.state_code == *code, format!("{} - {}", code, name)).clicked() {
+                                    comp.state_code = (*code).to_string();
+                                    comp.state = (*name).to_string();
+                                }
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Financial Year From:");
+                    ui.text_edit_singleline(&mut comp.financial_year_start);
+                    ui.end_row();
+                    ui.label("Mobile / Phone:");
+                    ui.text_edit_singleline(&mut comp.mobile);
+                    ui.end_row();
+                    ui.label("Email:");
+                    ui.text_edit_singleline(&mut comp.email);
+                    ui.end_row();
+                });
+                if ui.button("💾 Save Company Details").clicked() {
+                    self.persist();
+                    self.set_status("Company details saved", false);
+                }
+                ui.add_space(10.0);
+                ui.separator();
+                ui.label(RichText::new("Company Backup, Restore & Lifecycle").strong());
+                ui.horizontal(|ui| {
+                    if ui.button("📦 Backup Company Data").clicked() {
+                        let comp_clone = self.active_company().clone();
+                        match create_company_backup(&comp_clone, &PathBuf::from(&self.export_dir)) {
+                            Ok(p) => self.set_status(format!("Backup saved to {}", p.display()), false),
+                            Err(e) => self.set_status(e, true),
+                        }
+                    }
+                    if ui.button("♻ Restore Company from Backup...").clicked() {
+                        if let Some(file) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                            match restore_company_backup(&file) {
+                                Ok(mut restored) => {
+                                    if self.ws.companies.iter().any(|c| c.id == restored.id) {
+                                        restored.id = format!("comp_{}", chrono::Utc::now().timestamp_millis());
+                                    }
+                                    let new_id = restored.id.clone();
+                                    let new_name = restored.name.clone();
+                                    self.ws.companies.push(restored);
+                                    self.ws.active_company_id = new_id;
+                                    self.persist();
+                                    self.set_status(format!("Restored & activated company '{}'", new_name), false);
+                                }
+                                Err(e) => self.set_status(e, true),
+                            }
+                        }
+                    }
+                    if self.ws.companies.len() > 1 {
+                        if ui.button("🗑 Delete Active Company").clicked() {
+                            let del_id = self.ws.active_company_id.clone();
+                            self.ws.companies.retain(|c| c.id != del_id);
+                            if let Some(first) = self.ws.companies.first() {
+                                self.ws.active_company_id = first.id.clone();
+                            }
+                            self.persist();
+                            self.set_status("Company deleted", false);
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+                ui.separator();
+                let db_path = sqlite_db_path();
+                ui.label(RichText::new("SQLite Database Storage & Full JSON Export").strong());
+                ui.label(RichText::new(format!("Active SQLite DB: {}", db_path.display())).small().color(Color32::from_rgb(71, 85, 105)));
+                ui.horizontal(|ui| {
+                    if ui.button("🗄 Export Full Database (JSON)...").clicked() {
+                        self.persist();
+                        if let Some(out_path) = rfd::FileDialog::new()
+                            .add_filter("JSON Database Export", &["json"])
+                            .set_directory(&self.export_dir)
+                            .set_file_name("TCraft_Database_Export.json")
+                            .save_file()
+                        {
+                            match export_database_as_json(&db_path, &out_path) {
+                                Ok(()) => self.set_status(format!("Exported SQLite database as JSON to {}", out_path.display()), false),
+                                Err(e) => self.set_status(e, true),
+                            }
+                        }
+                    }
+                    if ui.button("⚡ Quick Export DB JSON").clicked() {
+                        self.persist();
+                        let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+                        let out_path = PathBuf::from(&self.export_dir).join(format!("TCraft_Database_{}.json", ts));
+                        match export_database_as_json(&db_path, &out_path) {
+                            Ok(()) => self.set_status(format!("Exported SQLite database as JSON to {}", out_path.display()), false),
+                            Err(e) => self.set_status(e, true),
+                        }
+                    }
+                    if ui.button("📥 Import Database (JSON)...").clicked() {
+                        if let Some(file) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                            match import_database_from_json(&file) {
+                                Ok(new_ws) => {
+                                    self.ws = new_ws;
+                                    self.persist();
+                                    self.set_status("Imported & persisted full database from JSON into SQLite", false);
+                                }
+                                Err(e) => self.set_status(e, true),
+                            }
+                        }
+                    }
+                });
+            }
+            1 => {
+                let comp = self.active_company_mut();
+                ui.checkbox(&mut comp.features.maintain_accounts, "Maintain Accounts");
+                ui.checkbox(&mut comp.features.bill_wise_entry, "Enable Bill-wise Entry");
+                ui.checkbox(&mut comp.features.cost_centres, "Enable Cost Centres");
+                ui.checkbox(&mut comp.features.maintain_inventory, "Maintain Inventory");
+                ui.checkbox(&mut comp.features.integrate_accounts_inventory, "Integrate Accounts with Inventory");
+                ui.checkbox(&mut comp.features.multiple_godowns, "Enable Multiple Godowns");
+                ui.separator();
+                ui.checkbox(&mut comp.features.enable_gst, "Enable Goods and Services Tax (GST - India)");
+                ui.horizontal(|ui| {
+                    ui.label("GSTIN/UIN:");
+                    ui.text_edit_singleline(&mut comp.features.gstin);
+                });
+                ui.checkbox(&mut comp.features.enable_e_invoice, "Enable e-Invoice (IRN + QR)");
+                ui.checkbox(&mut comp.features.enable_e_way_bill, "Enable e-Way Bill");
+                ui.checkbox(&mut comp.features.enable_payroll, "Enable Payroll");
+                if ui.button("💾 Save F11 Features").clicked() {
+                    let g = self.active_company().features.gstin.clone();
+                    if let Err(e) = validate_gstin(&g) {
+                        self.set_status(e, true);
+                    } else {
+                        self.persist();
+                        self.set_status("F11 Features saved", false);
+                    }
+                }
+            }
+            2 => {
+                let comp = self.active_company_mut();
+                ui.checkbox(&mut comp.security.edit_log_enabled, "Enable Edit Log (MCA Audit Trail)");
+                ui.checkbox(&mut comp.security.tally_audit, "Enable TCraft Audit");
+                ui.checkbox(&mut comp.security.user_access_control, "Enable User Access Control");
+                ui.checkbox(&mut comp.security.vault_enabled, "Enable TCraft Vault Encryption Flag");
+                ui.horizontal(|ui| {
+                    ui.label("Admin Username:");
+                    ui.text_edit_singleline(&mut comp.security.admin_username);
+                });
+                if ui.button("💾 Save F12 Security").clicked() {
+                    self.persist();
+                    self.set_status("F12 Security settings saved", false);
+                }
+            }
+            _ => {
+                // Bank Accounts & UPI Settings
+                ui.label(RichText::new("Add New Bank Account (with UPI ID for Invoice QR Codes)").strong());
+                egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+                    egui::Grid::new("add_bank_grid").num_columns(4).spacing([10.0, 5.0]).show(ui, |ui| {
+                        ui.label("Bank Name:");
+                        ui.text_edit_singleline(&mut self.bank_name);
+                        ui.label("A/c Holder Name:");
+                        ui.text_edit_singleline(&mut self.bank_holder);
+                        ui.end_row();
+                        ui.label("Account Number:");
+                        ui.text_edit_singleline(&mut self.bank_acc_no);
+                        ui.label("IFSC Code:");
+                        ui.text_edit_singleline(&mut self.bank_ifsc);
+                        ui.end_row();
+                        ui.label("Branch:");
+                        ui.text_edit_singleline(&mut self.bank_branch);
+                        ui.label("Account Type:");
+                        egui::ComboBox::from_id_salt("b_type_cb")
+                            .selected_text(self.bank_type.label())
+                            .show_ui(ui, |ui| {
+                                for t in BankAccountType::all() {
+                                    if ui.selectable_label(self.bank_type == *t, t.label()).clicked() {
+                                        self.bank_type = *t;
+                                    }
+                                }
+                            });
+                        ui.end_row();
+                        ui.label("UPI ID (VPA):");
+                        ui.text_edit_singleline(&mut self.bank_upi);
+                        ui.label("UPI Merchant Name:");
+                        ui.text_edit_singleline(&mut self.bank_merchant);
+                        ui.end_row();
+                    });
+                    if ui.button("+ Add Bank Account to Company").clicked() {
+                        if self.bank_name.trim().is_empty() || self.bank_acc_no.trim().is_empty() {
+                            self.set_status("Bank Name and Account Number are required", true);
+                        } else {
+                            let is_first = self.active_company().bank_accounts.is_empty();
+                            let b = BankAccount {
+                                id: format!("bank_{}", chrono::Utc::now().timestamp_millis()),
+                                bank_name: self.bank_name.trim().into(),
+                                account_holder: if self.bank_holder.trim().is_empty() {
+                                    self.active_company().name.clone()
+                                } else {
+                                    self.bank_holder.trim().into()
+                                },
+                                account_number: self.bank_acc_no.trim().into(),
+                                ifsc_code: self.bank_ifsc.trim().to_uppercase(),
+                                branch: self.bank_branch.trim().into(),
+                                account_type: self.bank_type,
+                                upi_id: self.bank_upi.trim().into(),
+                                upi_merchant_name: self.bank_merchant.trim().into(),
+                                is_default: is_first,
+                                cheque_printing_enabled: true,
+                                opening_balance: self.bank_opening.parse().unwrap_or(0.0),
+                            };
+                            let bid = b.id.clone();
+                            self.active_company_mut().bank_accounts.push(b);
+                            self.preview_bank_id = bid;
+                            self.persist();
+                            self.bank_name.clear();
+                            self.bank_acc_no.clear();
+                            self.bank_ifsc.clear();
+                            self.bank_upi.clear();
+                            self.set_status("Bank Account & UPI ID added to Company Settings", false);
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.label(RichText::new("Configured Company Bank Accounts").strong());
+                let banks = self.active_company().bank_accounts.clone();
+                let mut set_def: Option<String> = None;
+                let mut del_id: Option<String> = None;
+                for b in &banks {
+                    egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(8.0).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(format!("{} — {} ({})", b.bank_name, b.account_number, b.account_type.label())).strong());
+                                ui.label(format!("IFSC: {} | Branch: {} | Holder: {}", b.ifsc_code, b.branch, b.account_holder));
+                                ui.label(RichText::new(format!("UPI ID: {}", if b.upi_id.is_empty() { "Not Set" } else { &b.upi_id })).color(Color32::from_rgb(14, 92, 148)));
+                                ui.horizontal(|ui| {
+                                    if b.is_default {
+                                        ui.colored_label(Color32::from_rgb(21, 128, 61), "✔ Default for Invoices");
+                                    } else if ui.button("Set Default").clicked() {
+                                        set_def = Some(b.id.clone());
+                                    }
+                                    if ui.button("Remove").clicked() {
+                                        del_id = Some(b.id.clone());
+                                    }
+                                });
+                            });
+                            if !b.upi_id.is_empty() {
+                                let uri = build_upi_uri(b, 1000.0, "TEST", "Sample UPI QR");
+                                if let Some(tex) = self.get_qr_texture(ctx, &uri) {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.image((tex.id(), Vec2::splat(72.0)));
+                                    });
+                                }
+                            }
+                        });
+                    });
+                }
+                if let Some(did) = set_def {
+                    for b in &mut self.active_company_mut().bank_accounts {
+                        b.is_default = b.id == did;
+                    }
+                    self.preview_bank_id = did;
+                    self.persist();
+                }
+                if let Some(rid) = del_id {
+                    self.active_company_mut().bank_accounts.retain(|b| b.id != rid);
+                    self.persist();
+                }
+            }
+        }
+    }
+
+    fn draw_invoice_preview(&mut self, ctx: &Context, ui: &mut Ui) {
+        let comp = self.active_company().clone();
+        ui.heading("Invoice Preview, Templates, UPI QR & PDF Export");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Select Voucher:");
+            let sel_v_label = comp
+                .vouchers
+                .iter()
+                .find(|v| Some(&v.id) == self.preview_voucher_id.as_ref())
+                .map(|v| format!("{} ({})", v.voucher_number, v.date))
+                .unwrap_or_else(|| "Select Voucher".into());
+            egui::ComboBox::from_id_salt("prev_v_cb")
+                .selected_text(sel_v_label)
+                .show_ui(ui, |ui| {
+                    for v in &comp.vouchers {
+                        if ui
+                            .selectable_label(
+                                Some(&v.id) == self.preview_voucher_id.as_ref(),
+                                format!("{} — {} (₹ {:.2})", v.voucher_number, v.voucher_type.label(), v.grand_total),
+                            )
+                            .clicked()
+                        {
+                            self.preview_voucher_id = Some(v.id.clone());
+                        }
+                    }
+                });
+
+            ui.label("Template:");
+            egui::ComboBox::from_id_salt("prev_tpl_cb")
+                .selected_text(self.preview_template.label())
+                .show_ui(ui, |ui| {
+                    for t in InvoiceTemplate::all() {
+                        if ui.selectable_label(self.preview_template == *t, t.label()).clicked() {
+                            self.preview_template = *t;
+                        }
+                    }
+                });
+
+            ui.label("UPI Bank:");
+            let sel_b_name = comp
+                .bank_accounts
+                .iter()
+                .find(|b| b.id == self.preview_bank_id)
+                .or_else(|| comp.bank_accounts.first())
+                .map(|b| format!("{} ({})", b.bank_name, b.upi_id))
+                .unwrap_or_else(|| "None".into());
+            egui::ComboBox::from_id_salt("prev_bank_cb")
+                .selected_text(sel_b_name)
+                .show_ui(ui, |ui| {
+                    for b in &comp.bank_accounts {
+                        if ui.selectable_label(self.preview_bank_id == b.id, format!("{} ({})", b.bank_name, b.upi_id)).clicked() {
+                            self.preview_bank_id = b.id.clone();
+                        }
+                    }
+                });
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Export Folder:");
+            ui.add(egui::TextEdit::singleline(&mut self.export_dir).desired_width(280.0));
+            if ui.button("📁 Browse Folder...").clicked() {
+                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    self.export_dir = folder.to_string_lossy().to_string();
+                    self.ws.default_export_dir = self.export_dir.clone();
+                    self.persist();
+                }
+            }
+            if ui.button("📥 Save PDF As...").clicked() {
+                if let Some(v) = comp
+                    .vouchers
+                    .iter()
+                    .find(|v| Some(&v.id) == self.preview_voucher_id.as_ref())
+                {
+                    let bank = comp
+                        .bank_accounts
+                        .iter()
+                        .find(|b| b.id == self.preview_bank_id)
+                        .or_else(|| comp.bank_accounts.first());
+                    let safe_num = v.voucher_number.replace('/', "_");
+                    let default_name = format!("Invoice_{}.pdf", safe_num);
+                    if let Some(out_path) = rfd::FileDialog::new()
+                        .add_filter("PDF Document", &["pdf"])
+                        .set_directory(&self.export_dir)
+                        .set_file_name(&default_name)
+                        .save_file()
+                    {
+                        match export_invoice_pdf(&out_path, &comp, v, self.preview_template, bank) {
+                            Ok(()) => self.set_status(format!("Exported PDF: {}", out_path.display()), false),
+                            Err(e) => self.set_status(e, true),
+                        }
+                    }
+                }
+            }
+            if ui.button("⚡ Quick Export PDF").clicked() {
+                if let Some(v) = comp
+                    .vouchers
+                    .iter()
+                    .find(|v| Some(&v.id) == self.preview_voucher_id.as_ref())
+                {
+                    let bank = comp
+                        .bank_accounts
+                        .iter()
+                        .find(|b| b.id == self.preview_bank_id)
+                        .or_else(|| comp.bank_accounts.first());
+                    let safe_num = v.voucher_number.replace('/', "_");
+                    let out_path = PathBuf::from(&self.export_dir)
+                        .join(format!("Invoice_{}.pdf", safe_num));
+                    match export_invoice_pdf(&out_path, &comp, v, self.preview_template, bank) {
+                        Ok(()) => self.set_status(format!("Exported PDF: {}", out_path.display()), false),
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+            }
+        });
+        ui.separator();
+
+        let Some(v) = comp
+            .vouchers
+            .iter()
+            .find(|v| Some(&v.id) == self.preview_voucher_id.as_ref())
+            .cloned()
+        else {
+            ui.label("No voucher selected.");
+            return;
+        };
+
+        let bank = comp
+            .bank_accounts
+            .iter()
+            .find(|b| b.id == self.preview_bank_id)
+            .or_else(|| comp.bank_accounts.first())
+            .cloned();
+
+        // Render live template preview card
+        let accent = match self.preview_template {
+            InvoiceTemplate::ClassicTaxInvoice => Color32::from_rgb(25, 56, 97),
+            InvoiceTemplate::ModernMinimal => Color32::from_rgb(61, 71, 166),
+            InvoiceTemplate::CompactPos => Color32::from_rgb(20, 89, 71),
+            InvoiceTemplate::DetailedGstEInvoice => Color32::from_rgb(36, 51, 82),
+            InvoiceTemplate::TallyGoodsInvoice | InvoiceTemplate::TallyServicesInvoice => Color32::from_rgb(89, 143, 199),
+        };
+
+        if matches!(
+            self.preview_template,
+            InvoiceTemplate::TallyGoodsInvoice | InvoiceTemplate::TallyServicesInvoice
+        ) {
+            let is_services = self.preview_template == InvoiceTemplate::TallyServicesInvoice;
+            let cream = Color32::from_rgb(255, 242, 204);
+            let party = comp.ledgers.iter().find(|l| l.id == v.party_ledger_id);
+            let hsn_rows = build_hsn_summary(&v);
+            let tax_tot = v.total_cgst + v.total_sgst + v.total_igst + v.total_cess;
+
+            egui::Frame::group(ui.style())
+                .fill(Color32::WHITE)
+                .stroke(Stroke::new(1.5_f32, Color32::BLACK))
+                .inner_margin(12.0)
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+
+                    // 1. Blue Header Banner (using vertical_centered, NOT centered_and_justified)
+                    egui::Frame::none()
+                        .fill(accent)
+                        .stroke(Stroke::new(1.0_f32, Color32::BLACK))
+                        .inner_margin(6.0)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new("Invoice").size(15.0).strong().color(Color32::WHITE));
+                            });
+                        });
+                    ui.add_space(6.0);
+
+                    // 2. Two-column Header (Company/Consignee/Buyer vs Metadata)
+                    ui.columns(2, |cols| {
+                        egui::Frame::none()
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(180, 180, 180)))
+                            .inner_margin(8.0)
+                            .show(&mut cols[0], |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(RichText::new(&comp.name).strong().size(13.0));
+                                if let Some(addr) = comp.addresses.first() {
+                                    ui.label(addr);
+                                }
+                                ui.label(format!("GSTIN/UIN: {}  |  State: {} ({})", comp.features.gstin, comp.state, comp.state_code));
+                                ui.label(format!("Contact: {}  |  e-Mail: {}", comp.mobile, comp.email));
+                                ui.add_space(6.0);
+
+                                egui::Frame::none().fill(cream).inner_margin(4.0).show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.label(RichText::new("Consignee (Ship to) / Buyer (Bill to)").strong().small());
+                                });
+                                if let Some(p) = party {
+                                    ui.label(RichText::new(&p.name).strong());
+                                    if !p.address.is_empty() {
+                                        ui.label(&p.address);
+                                    }
+                                    ui.label(format!("GSTIN/UIN: {}  |  State: {} ({})", p.gstin, p.state, p.state_code));
+                                } else {
+                                    ui.label("Cash / Unregistered Buyer");
+                                }
+                            });
+
+                        egui::Frame::none()
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(180, 180, 180)))
+                            .inner_margin(8.0)
+                            .show(&mut cols[1], |ui| {
+                                ui.set_min_width(ui.available_width());
+                                egui::Grid::new("tally_meta_grid").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                                    ui.label(RichText::new(format!("Invoice No.: {}", v.voucher_number)).strong());
+                                    ui.label(RichText::new(format!("Dated: {}", v.date)).strong());
+                                    ui.end_row();
+                                    if is_services {
+                                        ui.label("Mode of Payment: Online / Bank");
+                                        ui.label("Other References: -");
+                                        ui.end_row();
+                                    } else {
+                                        ui.label("Delivery Note: -");
+                                        ui.label("Mode/Terms of Payment: Due 30 days");
+                                        ui.end_row();
+                                        ui.label(format!("Dispatch Doc No.: {}", if v.eway_bill_no.is_empty() { "-" } else { &v.eway_bill_no }));
+                                        ui.label(format!("Destination: {}", v.place_of_supply));
+                                        ui.end_row();
+                                    }
+                                    ui.label(format!("Place of Supply: {} ({})", v.place_of_supply, v.place_of_supply_code));
+                                    ui.label("");
+                                    ui.end_row();
+                                });
+                            });
+                    });
+                    ui.add_space(6.0);
+
+                    // 3. Items Table
+                    egui::Frame::none()
+                        .fill(cream)
+                        .stroke(Stroke::new(1.0_f32, Color32::BLACK))
+                        .inner_margin(4.0)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(RichText::new(if is_services {
+                                "Particulars & SAC Summary (Services)"
+                            } else {
+                                "Description of Goods & HSN/SAC Summary"
+                            }).strong().small());
+                        });
+
+                    if is_services {
+                        egui::Grid::new("tally_svc_grid").striped(true).num_columns(4).spacing([18.0, 4.0]).show(ui, |ui| {
+                            ui.label(RichText::new("Sl. No.").strong());
+                            ui.label(RichText::new("Particulars").strong());
+                            ui.label(RichText::new("SAC").strong());
+                            ui.label(RichText::new("Amount (₹)").strong());
+                            ui.end_row();
+                            for (idx, it) in v.items.iter().enumerate() {
+                                ui.label(format!("{}", idx + 1));
+                                ui.label(&it.description);
+                                ui.label(&it.hsn_sac);
+                                ui.label(format!("{:.2}", it.taxable_value));
+                                ui.end_row();
+                            }
+                        });
+                    } else {
+                        egui::Grid::new("tally_goods_grid").striped(true).num_columns(7).spacing([14.0, 4.0]).show(ui, |ui| {
+                            ui.label(RichText::new("Sl. No.").strong());
+                            ui.label(RichText::new("Description of Goods").strong());
+                            ui.label(RichText::new("HSN/SAC").strong());
+                            ui.label(RichText::new("Quantity").strong());
+                            ui.label(RichText::new("Rate").strong());
+                            ui.label(RichText::new("per").strong());
+                            ui.label(RichText::new("Amount (₹)").strong());
+                            ui.end_row();
+                            for (idx, it) in v.items.iter().enumerate() {
+                                ui.label(format!("{}", idx + 1));
+                                ui.label(&it.description);
+                                ui.label(&it.hsn_sac);
+                                ui.label(format!("{:.1}", it.qty));
+                                ui.label(format!("{:.2}", it.rate));
+                                ui.label(&it.unit);
+                                ui.label(format!("{:.2}", it.taxable_value));
+                                ui.end_row();
+                            }
+                        });
+                    }
+                    ui.separator();
+
+                    // Tax & Total Summary
+                    ui.horizontal(|ui| {
+                        if v.total_igst > 0.0 {
+                            ui.label(RichText::new(format!("IGST: ₹ {:.2}", v.total_igst)).strong());
+                        } else {
+                            ui.label(RichText::new(format!("CGST: ₹ {:.2}   |   SGST: ₹ {:.2}", v.total_cgst, v.total_sgst)).strong());
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(format!("Total: ₹ {:.2}", v.grand_total)).size(14.0).strong());
+                        });
+                    });
+                    ui.label(
+                        RichText::new(format!(
+                            "Amount Chargeable (in words): {}",
+                            amount_in_indian_words(v.grand_total, &comp.currency_formal_name, &comp.sub_unit)
+                        ))
+                        .small()
+                        .strong(),
+                    );
+                    ui.add_space(6.0);
+
+                    // 4. HSN/SAC Tax Table
+                    egui::Frame::none()
+                        .fill(cream)
+                        .stroke(Stroke::new(1.0_f32, Color32::BLACK))
+                        .inner_margin(4.0)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(RichText::new("Tax Analysis (HSN/SAC)").strong().small());
+                        });
+                    egui::Grid::new("tally_hsn_grid").striped(true).num_columns(5).spacing([18.0, 4.0]).show(ui, |ui| {
+                        ui.label(RichText::new(if is_services { "SAC" } else { "HSN/SAC" }).strong());
+                        ui.label(RichText::new("Taxable").strong());
+                        ui.label(RichText::new("CGST").strong());
+                        ui.label(RichText::new("SGST/UTGST").strong());
+                        ui.label(RichText::new("Total Tax").strong());
+                        ui.end_row();
+                        for hr in &hsn_rows {
+                            ui.label(&hr.hsn_sac);
+                            ui.label(format!("{:.2}", hr.taxable_value));
+                            ui.label(format!("{:.2}", hr.cgst));
+                            ui.label(format!("{:.2}", hr.sgst));
+                            ui.label(format!("{:.2}", hr.cgst + hr.sgst + hr.igst));
+                            ui.end_row();
+                        }
+                    });
+                    ui.label(
+                        RichText::new(format!(
+                            "Tax Amount (in words): {}",
+                            amount_in_indian_words(tax_tot, &comp.currency_formal_name, &comp.sub_unit)
+                        ))
+                        .small(),
+                    );
+                    ui.separator();
+
+                    // 5. Declaration + UPI QR + Signatories
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("Declaration").strong().small());
+                            ui.label(RichText::new("We declare that this invoice shows the actual price of the goods/services described and that all particulars are true and correct.").small());
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Customer's Seal and Signature").small());
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                            if let Some(b) = &bank {
+                                if !b.upi_id.is_empty() {
+                                    let uri = build_upi_uri(b, v.grand_total, &v.voucher_number, "Invoice Payment");
+                                    if let Some(tex) = self.get_qr_texture(ctx, &uri) {
+                                        ui.vertical_centered(|ui| {
+                                            ui.image((tex.id(), Vec2::splat(76.0)));
+                                            ui.label(RichText::new(format!("UPI: {}", b.upi_id)).small());
+                                        });
+                                    }
+                                }
+                            }
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(format!("for {}", comp.name)).strong().small());
+                                ui.add_space(16.0);
+                                ui.label(RichText::new("Authorised Signatory").strong().small());
+                            });
+                        });
+                    });
+                });
+            return;
+        }
+
+        egui::Frame::group(ui.style())
+            .fill(Color32::WHITE)
+            .stroke(Stroke::new(1.5_f32, accent))
+            .inner_margin(16.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&comp.name).size(16.0).strong().color(accent));
+                        ui.label(format!("GSTIN: {} | State: {} ({})", comp.features.gstin, comp.state, comp.state_code));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(self.preview_template.label()).small().strong().color(accent));
+                            ui.label(RichText::new(format!("Invoice #: {}", v.voucher_number)).strong());
+                            ui.label(format!("Date: {}", v.date));
+                        });
+                    });
+                });
+                ui.separator();
+                if self.preview_template == InvoiceTemplate::DetailedGstEInvoice && !v.irn.is_empty() {
+                    ui.label(RichText::new(format!("IRN: {}  |  Ack No: {}", v.irn, v.ack_no)).small().monospace());
+                    ui.separator();
+                }
+
+                egui::Grid::new("inv_prev_items").striped(true).num_columns(6).spacing([14.0, 4.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Item").strong());
+                    ui.label(RichText::new("HSN/SAC").strong());
+                    ui.label(RichText::new("Qty").strong());
+                    ui.label(RichText::new("Taxable").strong());
+                    ui.label(RichText::new("GST").strong());
+                    ui.label(RichText::new("Total").strong());
+                    ui.end_row();
+                    for line in &v.items {
+                        ui.label(&line.description);
+                        ui.label(&line.hsn_sac);
+                        ui.label(format!("{:.1} {}", line.qty, line.unit));
+                        ui.label(format!("₹ {:.2}", line.taxable_value));
+                        ui.label(format!("₹ {:.2} ({:.0}%)", line.cgst + line.sgst + line.igst, line.gst_rate));
+                        ui.label(RichText::new(format!("₹ {:.2}", line.total)).strong());
+                        ui.end_row();
+                    }
+                });
+                ui.separator();
+
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(format!("Grand Total: ₹ {:.2}", v.grand_total)).size(16.0).strong().color(accent));
+                        ui.label(amount_in_indian_words(v.grand_total, &comp.currency_formal_name, &comp.sub_unit));
+                        if let Some(b) = &bank {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(format!("Bank: {} | A/c: {} | IFSC: {}", b.bank_name, b.account_number, b.ifsc_code)).small());
+                            ui.label(RichText::new(format!("UPI ID: {}", b.upi_id)).strong());
+                        }
+                    });
+                    if let Some(b) = &bank {
+                        if !b.upi_id.is_empty() {
+                            let uri = build_upi_uri(b, v.grand_total, &v.voucher_number, "Invoice Payment");
+                            if let Some(tex) = self.get_qr_texture(ctx, &uri) {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.vertical_centered(|ui| {
+                                        ui.image((tex.id(), Vec2::splat(112.0)));
+                                        ui.label(RichText::new("Scan UPI QR to Pay").small().strong());
+                                    });
+                                });
+                            }
+                        }
+                    }
+                });
+            });
+    }
+
+    fn draw_group_company(&mut self, ui: &mut Ui) {
+        ui.heading("Group Company Consolidation");
+        ui.separator();
+        for gc in &self.ws.group_companies {
+            ui.label(RichText::new(&gc.name).strong().size(15.0));
+            let mut sum_sales = 0.0;
+            let mut sum_profit = 0.0;
+            let mut sum_cash = 0.0;
+            for cid in &gc.member_company_ids {
+                if let Some(c) = self.ws.companies.iter().find(|x| x.id == *cid) {
+                    let f = compute_financials(c, self.include_post_dated);
+                    sum_sales += f.sales_total;
+                    sum_profit += f.net_profit;
+                    sum_cash += f.cash_and_bank;
+                    ui.label(format!("  • {} — Sales: ₹ {:.2} | Net Profit: ₹ {:.2} | Cash & Bank: ₹ {:.2}", c.name, f.sales_total, f.net_profit, f.cash_and_bank));
+                }
+            }
+            ui.separator();
+            ui.label(RichText::new(format!("Consolidated Total -> Sales: ₹ {:.2} | Net Profit: ₹ {:.2} | Cash & Bank: ₹ {:.2}", sum_sales, sum_profit, sum_cash)).strong());
+        }
+    }
+
+    fn draw_edit_log(&mut self, ui: &mut Ui) {
+        ui.heading("Edit Log (MCA Audit Trail)");
+        ui.separator();
+        let comp = self.active_company();
+        for e in comp.edit_logs.iter().rev() {
+            ui.label(format!("[{}] {} | {} ({}) — {} (by {})", e.timestamp, e.action, e.entity_type, e.entity_id, e.summary, e.user));
+        }
+    }
+
+    fn draw_payroll(&mut self, ui: &mut Ui) {
+        ui.heading("Payroll Management (Indian Statutory PF / ESIC / PT / TDS)");
+        ui.separator();
+        self.draw_payroll_inner(ui);
+    }
+
+    fn draw_payroll_inner(&mut self, ui: &mut Ui) {
+        egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+            ui.label(RichText::new("Add Employee to Payroll").strong());
+            egui::Grid::new("add_emp_grid").num_columns(4).spacing([10.0, 5.0]).show(ui, |ui| {
+                ui.label("Employee Name:");
+                ui.text_edit_singleline(&mut self.emp_name);
+                ui.label("Designation:");
+                ui.text_edit_singleline(&mut self.emp_designation);
+                ui.end_row();
+                ui.label("Department / Group:");
+                ui.text_edit_singleline(&mut self.emp_group);
+                ui.label("PAN:");
+                ui.text_edit_singleline(&mut self.emp_pan);
+                ui.end_row();
+                ui.label("UAN (EPF):");
+                ui.text_edit_singleline(&mut self.emp_uan);
+                ui.label("Bank Account:");
+                ui.text_edit_singleline(&mut self.emp_bank);
+                ui.end_row();
+                ui.label("Basic Salary (₹):");
+                ui.text_edit_singleline(&mut self.emp_basic);
+                ui.label("HRA (₹):");
+                ui.text_edit_singleline(&mut self.emp_hra);
+                ui.end_row();
+                ui.label("Conveyance (₹):");
+                ui.text_edit_singleline(&mut self.emp_conv);
+                ui.label("Monthly TDS (₹):");
+                ui.text_edit_singleline(&mut self.emp_tds);
+                ui.end_row();
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.emp_pf, "EPF Applicable (12%)");
+                ui.checkbox(&mut self.emp_esi, "ESIC Applicable (0.75% if Gross <= 21k)");
+                ui.checkbox(&mut self.emp_pt, "Professional Tax (₹200/mo)");
+                if ui.button("+ Add Employee").clicked() && !self.emp_name.trim().is_empty() {
+                    let emp = Employee {
+                        id: format!("emp_{}", chrono::Utc::now().timestamp_millis()),
+                        name: self.emp_name.trim().into(),
+                        group: self.emp_group.trim().into(),
+                        designation: self.emp_designation.trim().into(),
+                        pan: self.emp_pan.trim().to_uppercase(),
+                        uan: self.emp_uan.trim().into(),
+                        esi_number: String::new(),
+                        bank_account: self.emp_bank.trim().into(),
+                        ifsc_code: self.emp_ifsc.trim().to_uppercase(),
+                        monthly_basic: self.emp_basic.trim().parse().unwrap_or(0.0),
+                        hra: self.emp_hra.trim().parse().unwrap_or(0.0),
+                        conveyance: self.emp_conv.trim().parse().unwrap_or(0.0),
+                        pf_applicable: self.emp_pf,
+                        esi_applicable: self.emp_esi,
+                        pt_applicable: self.emp_pt,
+                        tds_monthly: self.emp_tds.trim().parse().unwrap_or(0.0),
+                    };
+                    self.active_company_mut().employees.push(emp);
+                    self.persist();
+                    self.emp_name.clear();
+                    self.emp_pan.clear();
+                    self.emp_uan.clear();
+                    self.set_status("Employee added to Payroll", false);
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+        let comp = self.active_company().clone();
+        let mut total_gross = 0.0;
+        let mut total_pf = 0.0;
+        let mut total_pt = 0.0;
+        let mut total_tds = 0.0;
+        let mut total_net = 0.0;
+
+        egui::Grid::new("emp_tbl").striped(true).num_columns(8).spacing([12.0, 5.0]).show(ui, |ui| {
+            ui.label(RichText::new("Employee").strong());
+            ui.label(RichText::new("Designation").strong());
+            ui.label(RichText::new("Basic").strong());
+            ui.label(RichText::new("Gross").strong());
+            ui.label(RichText::new("EPF (12%)").strong());
+            ui.label(RichText::new("PT").strong());
+            ui.label(RichText::new("TDS").strong());
+            ui.label(RichText::new("Net Payable").strong());
+            ui.end_row();
+
+            for e in &comp.employees {
+                let gross = round2(e.monthly_basic + e.hra + e.conveyance);
+                let pf = if e.pf_applicable { round2(e.monthly_basic * 0.12) } else { 0.0 };
+                let esic = if e.esi_applicable && gross <= 21_000.0 { round2(gross * 0.0075) } else { 0.0 };
+                let pt = if e.pt_applicable { 200.0 } else { 0.0 };
+                let tds = round2(e.tds_monthly);
+                let net = round2((gross - pf - esic - pt - tds).max(0.0));
+                total_gross = round2(total_gross + gross);
+                total_pf = round2(total_pf + pf);
+                total_pt = round2(total_pt + pt);
+                total_tds = round2(total_tds + tds);
+                total_net = round2(total_net + net);
+
+                ui.label(&e.name);
+                ui.label(&e.designation);
+                ui.label(format!("{:.2}", e.monthly_basic));
+                ui.label(format!("{:.2}", gross));
+                ui.label(format!("{:.2}", pf));
+                ui.label(format!("{:.2}", pt));
+                ui.label(format!("{:.2}", tds));
+                ui.label(RichText::new(format!("₹ {:.2}", net)).strong());
+                ui.end_row();
+            }
+        });
+
+        ui.add_space(8.0);
+        if ui.button("💼 Process Monthly Payroll & Post Ctrl+F4 Voucher").clicked() && total_gross > 0.0 {
+            let sal_id = comp.ledgers.iter().find(|l| l.name == "Salaries & Wages").map(|l| l.id.clone()).unwrap_or_default();
+            let pf_id = comp.ledgers.iter().find(|l| l.name == "EPF Payable").map(|l| l.id.clone()).unwrap_or_default();
+            let pt_id = comp.ledgers.iter().find(|l| l.name == "Professional Tax Payable").map(|l| l.id.clone()).unwrap_or_default();
+            let tds_id = comp.ledgers.iter().find(|l| l.name == "TDS Payable (Sec 192)").map(|l| l.id.clone()).unwrap_or_default();
+            let bank_id = comp.ledgers.iter().find(|l| l.group == "Bank Accounts" || l.group == "Cash-in-Hand").map(|l| l.id.clone()).unwrap_or_default();
+
+            let mut entries = vec![
+                VoucherLedgerEntry { ledger_id: sal_id, drcr: DrCr::Dr, amount: total_gross, cost_centre: "Head Office".into() },
+            ];
+            if total_pf > 0.0 && !pf_id.is_empty() {
+                entries.push(VoucherLedgerEntry { ledger_id: pf_id, drcr: DrCr::Cr, amount: total_pf, cost_centre: String::new() });
+            }
+            if total_pt > 0.0 && !pt_id.is_empty() {
+                entries.push(VoucherLedgerEntry { ledger_id: pt_id, drcr: DrCr::Cr, amount: total_pt, cost_centre: String::new() });
+            }
+            if total_tds > 0.0 && !tds_id.is_empty() {
+                entries.push(VoucherLedgerEntry { ledger_id: tds_id, drcr: DrCr::Cr, amount: total_tds, cost_centre: String::new() });
+            }
+            let residual_net = round2(total_gross - total_pf - total_pt - total_tds);
+            if residual_net > 0.0 && !bank_id.is_empty() {
+                entries.push(VoucherLedgerEntry { ledger_id: bank_id, drcr: DrCr::Cr, amount: residual_net, cost_centre: String::new() });
+            }
+
+            let count = comp.vouchers.iter().filter(|v| v.voucher_type == VoucherType::Payroll).count() + 1;
+            let v = Voucher {
+                id: format!("v_pay_{}", chrono::Utc::now().timestamp_millis()),
+                voucher_type: VoucherType::Payroll,
+                voucher_number: format!("PAY/26-27/{:03}", count),
+                date: self.active_date.clone(),
+                mode: VoucherMode::AsVoucher,
+                party_ledger_id: String::new(),
+                sales_or_purchase_ledger_id: String::new(),
+                place_of_supply: comp.state.clone(),
+                place_of_supply_code: comp.state_code.clone(),
+                reverse_charge: false,
+                is_post_dated: false,
+                is_optional: false,
+                is_cancelled: false,
+                entries,
+                items: Vec::new(),
+                total_taxable: total_gross,
+                total_cgst: 0.0,
+                total_sgst: 0.0,
+                total_igst: 0.0,
+                total_cess: 0.0,
+                grand_total: total_gross,
+                narration: format!("Monthly Payroll processed for {} employees (Net ₹ {:.2})", comp.employees.len(), residual_net),
+                irn: String::new(),
+                ack_no: String::new(),
+                ack_date: String::new(),
+                eway_bill_no: String::new(),
+                bank_account_id: String::new(),
+                cheque_no: String::new(),
+                reconciled_date: None,
+                bank_ref: String::new(),
+                bill_allocations: Vec::new(),
+            };
+            self.active_company_mut().vouchers.push(v);
+            self.persist();
+            self.set_status(format!("Posted Payroll Voucher PAY/26-27/{:03} (Gross ₹ {:.2})", count, total_gross), false);
+        }
+    }
+
+    fn draw_audit_prep(&mut self, ui: &mut Ui) {
+        ui.heading("Yearly & Quarterly Audit Preparation (Indian Accounting Standards / Ind AS)");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Audit Period:");
+            egui::ComboBox::from_id_salt("audit_period_cb")
+                .selected_text(self.audit_period.label())
+                .show_ui(ui, |ui| {
+                    for p in AuditPeriodKind::all() {
+                        if ui.selectable_label(self.audit_period == *p, p.label()).clicked() {
+                            self.audit_period = *p;
+                        }
+                    }
+                });
+            ui.label("FY Start Year:");
+            ui.add(egui::DragValue::new(&mut self.audit_fy_year).range(2020..=2035));
+        });
+        ui.separator();
+
+        let comp = self.active_company().clone();
+        let report = run_indian_audit(&comp, self.audit_period, self.audit_fy_year);
+
+        ui.columns(4, |cols| {
+            Self::kpi_card(&mut cols[0], "Period Sales", format!("₹ {:.2}", report.period_sales), Color32::from_rgb(14, 116, 144));
+            Self::kpi_card(&mut cols[1], "Period Purchases", format!("₹ {:.2}", report.period_purchases), Color32::from_rgb(30, 64, 175));
+            Self::kpi_card(&mut cols[2], "Vouchers Audited", format!("{}", report.voucher_count), Color32::from_rgb(21, 128, 61));
+            Self::kpi_card(&mut cols[3], "Closing Stock (Ind AS 2)", format!("₹ {:.2}", report.closing_stock), Color32::from_rgb(180, 83, 9));
+        });
+
+        ui.add_space(10.0);
+        egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+            ui.label(RichText::new(format!("Ind AS / ICAI / Statutory Compliance Checklist ({} to {})", report.from_date, report.to_date)).strong());
+            ui.separator();
+            egui::Grid::new("audit_chk_grid").striped(true).num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
+                ui.label(RichText::new("Status").strong());
+                ui.label(RichText::new("Standard").strong());
+                ui.label(RichText::new("Control / Check").strong());
+                ui.label(RichText::new("Finding").strong());
+                ui.end_row();
+                for c in &report.checks {
+                    let col = match c.status {
+                        AuditCheckStatus::Pass => Color32::from_rgb(21, 128, 61),
+                        AuditCheckStatus::Warning => Color32::from_rgb(180, 83, 9),
+                        AuditCheckStatus::Fail => Color32::from_rgb(220, 38, 38),
+                    };
+                    ui.colored_label(col, RichText::new(c.status.label()).strong());
+                    ui.label(&c.standard);
+                    ui.label(&c.title);
+                    ui.label(&c.detail);
+                    ui.end_row();
+                }
+            });
+        });
+
+        if !report.exceptions.is_empty() {
+            ui.add_space(8.0);
+            egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+                ui.colored_label(Color32::from_rgb(180, 83, 9), RichText::new("Exceptions Requiring Auditor Review:").strong());
+                for ex in &report.exceptions {
+                    ui.label(format!("• {}", ex));
+                }
+            });
+        }
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("📥 Export Audit Working Papers (.pdf)").clicked() {
+                let p = PathBuf::from(&self.export_dir).join("TCraft_Audit_Working_Papers.pdf");
+                match export_audit_working_papers_pdf(&p, &report) {
+                    Ok(()) => self.set_status(format!("Exported Audit PDF to {}", p.display()), false),
+                    Err(e) => self.set_status(e, true),
+                }
+            }
+            if ui.button("📊 Export Audit Pack (.xlsx)").clicked() {
+                let p = PathBuf::from(&self.export_dir).join("TCraft_Audit_Pack.xlsx");
+                match export_audit_to_excel(&p, &report) {
+                    Ok(()) => self.set_status(format!("Exported Audit Excel to {}", p.display()), false),
+                    Err(e) => self.set_status(e, true),
+                }
+            }
+        });
+    }
+
+    fn draw_mcp_setup(&mut self, ui: &mut Ui) {
+        ui.heading("AI Integration — Built-in MCP Server (Model Context Protocol)");
+        ui.label("Connect Claude Desktop, Cursor, Antigravity, or any MCP-compatible AI assistant directly to your TCraft accounting data.");
+        ui.separator();
+
+        let exe_path = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| "tcraft".to_string());
+        let mut config_snippet = format!(
+            "{{\n  \"mcpServers\": {{\n    \"tcraft\": {{\n      \"command\": \"{}\",\n      \"args\": [\"--mcp\"]\n    }}\n  }}\n}}",
+            exe_path
+        );
+
+        egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+            ui.label(RichText::new("1. Paste this into your AI client's MCP configuration:").strong());
+            ui.add(egui::TextEdit::multiline(&mut config_snippet).code_editor().desired_rows(8).desired_width(600.0));
+            if ui.button("📋 Copy MCP Config JSON").clicked() {
+                ui.ctx().copy_text(config_snippet.clone());
+                self.set_status("Copied MCP configuration JSON to clipboard", false);
+            }
+        });
+
+        ui.add_space(8.0);
+        egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+            ui.label(RichText::new("2. Available AI Tools (9 Tools Exposed over stdio JSON-RPC 2.0):").strong());
+            ui.separator();
+            for tool in crate::mcp::mcp_tools_schema() {
+                let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let desc = tool.get("description").and_then(|v| v.as_str()).unwrap_or("");
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("• {}", name)).strong().monospace());
+                    ui.label(format!("— {}", desc));
+                });
+            }
+        });
+    }
+
+    fn draw_pdf_import(&mut self, ui: &mut Ui) {
+        ui.heading("Import PDF Invoice -> Convert to Journal Entries (F7)");
+        ui.separator();
+
+        egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("PDF File Path:");
+                ui.add(egui::TextEdit::singleline(&mut self.import_pdf_path).desired_width(300.0));
+                if ui.button("📂 Browse PDF File...").clicked() {
+                    if let Some(file) = rfd::FileDialog::new()
+                        .add_filter("PDF Documents", &["pdf"])
+                        .pick_file()
+                    {
+                        self.import_pdf_path = file.to_string_lossy().to_string();
+                        match parse_pdf_invoice_file(&file) {
+                            Ok(parsed) => {
+                                self.parsed_invoice = Some(parsed);
+                                self.set_status("PDF invoice loaded and parsed from OS file picker", false);
+                            }
+                            Err(e) => self.set_status(e, true),
+                        }
+                    }
+                }
+                if ui.button("Parse PDF File").clicked() {
+                    let p = PathBuf::from(self.import_pdf_path.trim());
+                    match parse_pdf_invoice_file(&p) {
+                        Ok(parsed) => {
+                            self.parsed_invoice = Some(parsed);
+                            self.set_status("PDF invoice parsed successfully", false);
+                        }
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.label("Or paste invoice text directly (if scanning / copying from an invoice):");
+            ui.add(egui::TextEdit::multiline(&mut self.import_raw_text).desired_rows(4).desired_width(580.0));
+            ui.horizontal(|ui| {
+                if ui.button("Parse Pasted Text").clicked() && !self.import_raw_text.trim().is_empty() {
+                    self.parsed_invoice = Some(parse_invoice_text(&self.import_raw_text));
+                    self.set_status("Invoice text parsed", false);
+                }
+                if ui.button("Load Sample Vendor GST Invoice").clicked() {
+                    self.import_raw_text = "Invoice No: SUP/26-27/104\nDate: 2026-11-25\nBuyer (Bill To):\nApex Cloud Services\nGSTIN: 27AAACA8821L1Z9\nTaxable Value: 10000.00\nCGST: 900.00\nSGST: 900.00\nGrand Total: 11800.00".into();
+                    self.parsed_invoice = Some(parse_invoice_text(&self.import_raw_text));
+                }
+            });
+        });
+
+        if let Some(mut parsed) = self.parsed_invoice.clone() {
+            ui.add_space(8.0);
+            let mut post_journal = false;
+            egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+                ui.label(RichText::new("Extracted Invoice Details (Editable before Journal Posting)").strong());
+                egui::Grid::new("pdf_imp_grid").num_columns(4).spacing([10.0, 5.0]).show(ui, |ui| {
+                    ui.label("Invoice No:");
+                    ui.text_edit_singleline(&mut parsed.invoice_number);
+                    ui.label("Date:");
+                    ui.text_edit_singleline(&mut parsed.date);
+                    ui.end_row();
+                    ui.label("Party Name:");
+                    ui.text_edit_singleline(&mut parsed.party_name);
+                    ui.label("Party GSTIN:");
+                    ui.text_edit_singleline(&mut parsed.party_gstin);
+                    ui.end_row();
+                    ui.label("Taxable (₹):");
+                    ui.add(egui::DragValue::new(&mut parsed.taxable_value).speed(10.0));
+                    ui.label("CGST (₹):");
+                    ui.add(egui::DragValue::new(&mut parsed.cgst).speed(5.0));
+                    ui.end_row();
+                    ui.label("SGST (₹):");
+                    ui.add(egui::DragValue::new(&mut parsed.sgst).speed(5.0));
+                    ui.label("IGST (₹):");
+                    ui.add(egui::DragValue::new(&mut parsed.igst).speed(5.0));
+                    ui.end_row();
+                    ui.label("Grand Total (₹):");
+                    ui.add(egui::DragValue::new(&mut parsed.grand_total).speed(10.0));
+                    ui.checkbox(&mut self.import_as_purchase, "Record as Purchase / Expense (Dr Expense+ITC, Cr Party)");
+                    ui.end_row();
+                });
+
+                if ui.button("✔ Convert & Post to Journal Voucher (F7)").clicked() {
+                    post_journal = true;
+                }
+            });
+            self.parsed_invoice = Some(parsed.clone());
+            if post_journal {
+                let as_pur = self.import_as_purchase;
+                let v = convert_parsed_invoice_to_journal(
+                    self.active_company_mut(),
+                    &parsed,
+                    as_pur,
+                );
+                let vno = v.voucher_number.clone();
+                self.active_company_mut().vouchers.push(v);
+                self.persist();
+                self.set_status(format!("Posted Journal Voucher {}", vno), false);
+            }
+        }
+    }
+
+    fn draw_bill_outstanding(&mut self, ui: &mut Ui) {
+        let comp = self.active_company().clone();
+        ui.heading("Bill-wise Outstanding & Aging Reports");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.outstanding_tab, 0, "Receivables (Sundry Debtors)");
+            ui.selectable_value(&mut self.outstanding_tab, 1, "Payables (Sundry Creditors)");
+            ui.label(format!("As of Date: {}", self.active_date));
+        });
+        ui.separator();
+
+        let summaries = if self.outstanding_tab == 0 {
+            get_receivables_ageing_report(&comp, &self.active_date)
+        } else {
+            get_payables_ageing_report(&comp, &self.active_date)
+        };
+
+        if ui.button("📥 Export Aging Report (JSON)").clicked() {
+            let name = if self.outstanding_tab == 0 { "TCraft_Receivables_Aging" } else { "TCraft_Payables_Aging" };
+            match export_report_as_json(&summaries, name, &PathBuf::from(&self.export_dir)) {
+                Ok(p) => self.set_status(format!("Exported Aging JSON to {}", p.display()), false),
+                Err(e) => self.set_status(e, true),
+            }
+        }
+        ui.add_space(6.0);
+
+        if summaries.is_empty() {
+            ui.label("No pending bills found for this category as of the active date. Enable Bill-wise Entry and attach bill references on Sales/Purchase/Receipt/Payment vouchers.");
+            return;
+        }
+
+        for s in &summaries {
+            egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&s.ledger_name).strong().size(14.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("Total Outstanding: ₹ {:.2}", s.total_outstanding)).strong().color(Color32::from_rgb(14, 92, 148)));
+                    });
+                });
+                ui.label(format!(
+                    "Aging Buckets:  0-30d: ₹ {:.2}  |  31-60d: ₹ {:.2}  |  61-90d: ₹ {:.2}  |  >90d: ₹ {:.2}",
+                    s.bucket_0_to_30, s.bucket_31_to_60, s.bucket_61_to_90, s.bucket_beyond_90
+                ));
+                ui.separator();
+                egui::Grid::new(format!("bill_grid_{}", s.ledger_id)).striped(true).num_columns(7).spacing([12.0, 4.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Bill Ref").strong());
+                    ui.label(RichText::new("Bill Date").strong());
+                    ui.label(RichText::new("Due Date").strong());
+                    ui.label(RichText::new("Original").strong());
+                    ui.label(RichText::new("Cleared").strong());
+                    ui.label(RichText::new("Pending").strong());
+                    ui.label(RichText::new("Overdue Days").strong());
+                    ui.end_row();
+                    for b in &s.bills {
+                        ui.label(&b.bill_name);
+                        ui.label(&b.bill_date);
+                        ui.label(&b.due_date);
+                        ui.label(format!("₹ {:.2}", b.original_amount));
+                        ui.label(format!("₹ {:.2}", b.cleared_amount));
+                        ui.label(RichText::new(format!("₹ {:.2} {}", b.pending_amount, b.pending_type.label())).strong());
+                        ui.label(format!("{} d", b.days_overdue));
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        }
+    }
+
+    fn draw_ledger_statement(&mut self, ui: &mut Ui) {
+        let comp = self.active_company().clone();
+        ui.heading("Ledger Account Statement");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Ledger:");
+            let selected_name = comp
+                .ledgers
+                .iter()
+                .find(|l| l.id == self.stmt_ledger_id)
+                .map(|l| l.name.as_str())
+                .unwrap_or("Select Ledger");
+            egui::ComboBox::from_id_salt("stmt_ledger_cb")
+                .selected_text(selected_name)
+                .show_ui(ui, |ui| {
+                    for l in &comp.ledgers {
+                        ui.selectable_value(&mut self.stmt_ledger_id, l.id.clone(), &l.name);
+                    }
+                });
+            ui.label("From:");
+            ui.add(egui::TextEdit::singleline(&mut self.stmt_from_date).desired_width(95.0));
+            ui.label("To:");
+            ui.add(egui::TextEdit::singleline(&mut self.stmt_to_date).desired_width(95.0));
+        });
+        ui.separator();
+
+        if let Some(stmt) = compute_ledger_statement(&comp, &self.stmt_ledger_id, &self.stmt_from_date, &self.stmt_to_date, self.include_post_dated) {
+            egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Opening Balance: ₹ {:.2} {}", stmt.opening_balance, stmt.opening_drcr.label())).strong());
+                    ui.add_space(20.0);
+                    ui.label(RichText::new(format!("Closing Balance: ₹ {:.2} {}", stmt.closing_balance, stmt.closing_drcr.label())).strong().color(Color32::from_rgb(14, 92, 148)));
+                });
+                ui.separator();
+                egui::Grid::new("stmt_grid").striped(true).num_columns(7).spacing([12.0, 4.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Date").strong());
+                    ui.label(RichText::new("Vch No").strong());
+                    ui.label(RichText::new("Type").strong());
+                    ui.label(RichText::new("Particulars").strong());
+                    ui.label(RichText::new("Debit (₹)").strong());
+                    ui.label(RichText::new("Credit (₹)").strong());
+                    ui.label(RichText::new("Running Balance").strong());
+                    ui.end_row();
+                    for line in &stmt.lines {
+                        ui.label(&line.date);
+                        ui.label(&line.voucher_number);
+                        ui.label(&line.voucher_type);
+                        ui.label(&line.particulars);
+                        ui.label(if line.debit > 0.0 { format!("{:.2}", line.debit) } else { "-".into() });
+                        ui.label(if line.credit > 0.0 { format!("{:.2}", line.credit) } else { "-".into() });
+                        ui.label(format!("₹ {:.2} {}", line.running_balance, line.running_drcr.label()));
+                        ui.end_row();
+                    }
+                    ui.label(RichText::new("Period Totals").strong());
+                    ui.label("");
+                    ui.label("");
+                    ui.label("");
+                    ui.label(RichText::new(format!("{:.2}", stmt.total_debit)).strong());
+                    ui.label(RichText::new(format!("{:.2}", stmt.total_credit)).strong());
+                    ui.label(RichText::new(format!("₹ {:.2} {}", stmt.closing_balance, stmt.closing_drcr.label())).strong());
+                    ui.end_row();
+                });
+            });
+        } else {
+            ui.label("Select a ledger above to view its account statement.");
+        }
+    }
+
+    fn draw_analytics_charts(&mut self, ui: &mut Ui) {
+        let comp = self.active_company().clone();
+        ui.heading("Ind AS & TCraft Financial Analytics Charts");
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.include_post_dated, "Include Post-Dated Vouchers");
+            ui.label(format!("As of: {}  |  GST Period: {}", self.active_date, if self.gst_period.is_empty() { "All" } else { &self.gst_period }));
+        });
+        ui.separator();
+
+        let dash = build_analytics_dashboard(&comp, &self.active_date, &self.gst_period, self.include_post_dated);
+
+        // 1. Ind AS 1 Profit & Loss Breakdown
+        draw_bar_chart(ui, "1. Ind AS 1 — Trading & Profit & Loss Breakdown (₹)", &dash.pl_bars, "₹", 180.0);
+        ui.add_space(8.0);
+
+        // 2. Schedule III Balance Sheet Composition (Assets vs Liabilities & Equity)
+        ui.columns(2, |cols| {
+            draw_stacked_proportion_bar(&mut cols[0], "2a. Schedule III — Assets Composition", &dash.asset_segments);
+            draw_stacked_proportion_bar(&mut cols[1], "2b. Schedule III — Liabilities & Equity", &dash.liability_segments);
+        });
+        ui.add_space(8.0);
+
+        // 3. Monthly Sales vs Purchase & Cash Flow (Ind AS 7 / TCraft Monthly Summary)
+        let sales_bars: Vec<ChartBar> = dash
+            .monthly_series
+            .iter()
+            .map(|m| ChartBar {
+                label: m.month.clone(),
+                value: m.sales,
+                color: Color32::from_rgb(14, 116, 144),
+            })
+            .collect();
+        let pur_bars: Vec<ChartBar> = dash
+            .monthly_series
+            .iter()
+            .map(|m| ChartBar {
+                label: m.month.clone(),
+                value: m.purchases,
+                color: Color32::from_rgb(217, 119, 6),
+            })
+            .collect();
+        ui.columns(2, |cols| {
+            draw_bar_chart(&mut cols[0], "3a. Monthly Sales Turnover (₹)", &sales_bars, "₹", 160.0);
+            draw_bar_chart(&mut cols[1], "3b. Monthly Purchases (₹)", &pur_bars, "₹", 160.0);
+        });
+        ui.add_space(8.0);
+
+        // 4. Ind AS 109 Receivables & Payables Aging Buckets
+        ui.columns(2, |cols| {
+            draw_bar_chart(&mut cols[0], "4a. Receivables Aging Buckets (₹)", &dash.receivables_aging_bars, "₹", 150.0);
+            draw_bar_chart(&mut cols[1], "4b. Payables Aging Buckets (₹)", &dash.payables_aging_bars, "₹", 150.0);
+        });
+        ui.add_space(8.0);
+
+        // 5. GST Output vs ITC vs Net Payable
+        let gst_out_bars: Vec<ChartBar> = dash
+            .gst_rows
+            .iter()
+            .map(|r| ChartBar { label: r.head.clone(), value: r.outward, color: Color32::from_rgb(220, 38, 38) })
+            .collect();
+        let gst_itc_bars: Vec<ChartBar> = dash
+            .gst_rows
+            .iter()
+            .map(|r| ChartBar { label: r.head.clone(), value: r.itc, color: Color32::from_rgb(22, 163, 74) })
+            .collect();
+        let gst_net_bars: Vec<ChartBar> = dash
+            .gst_rows
+            .iter()
+            .map(|r| ChartBar { label: r.head.clone(), value: r.net_payable, color: Color32::from_rgb(180, 83, 9) })
+            .collect();
+        ui.columns(3, |cols| {
+            draw_bar_chart(&mut cols[0], "5a. GST Outward Tax (₹)", &gst_out_bars, "₹", 140.0);
+            draw_bar_chart(&mut cols[1], "5b. GST Eligible ITC (₹)", &gst_itc_bars, "₹", 140.0);
+            draw_bar_chart(&mut cols[2], "5c. GST Net Payable (₹)", &gst_net_bars, "₹", 140.0);
+        });
+        ui.add_space(8.0);
+
+        // 6. Ind AS 2 Stock Valuation & 7. Financial Ratios
+        ui.columns(2, |cols| {
+            draw_bar_chart(&mut cols[0], "6. Ind AS 2 — Closing Stock Valuation (₹)", &dash.stock_bars, "₹", 160.0);
+            draw_bar_chart(&mut cols[1], "7. Key Financial Ratios", &dash.ratio_bars, "", 160.0);
+        });
+    }
+
+    fn draw_calculator(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Calculator (Ctrl+N):").strong());
+            if ui.text_edit_singleline(&mut self.calc_input).changed() {
+                self.calc_result = format_calc_result(&self.calc_input);
+            }
+            ui.label(RichText::new(format!("= {}", self.calc_result)).strong().color(Color32::from_rgb(14, 92, 148)));
+            if ui.small_button("📋 Copy").clicked() {
+                ui.ctx().copy_text(self.calc_result.clone());
+                self.set_status(format!("Copied {} to clipboard", self.calc_result), false);
+            }
+            ui.label(RichText::new("(supports + - * / ( ) and +18% / -5%)").small().color(Color32::GRAY));
+        });
+    }
+
+    fn draw_goto_modal(&mut self, ctx: &Context) {
+        egui::Window::new("Go To (Alt+G)")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 60.0])
+            .show(ctx, |ui| {
+                ui.text_edit_singleline(&mut self.goto_query);
+                ui.separator();
+                let items = [
+                    ("Gateway of TCraft", Screen::Gateway),
+                    ("Sales Voucher (F8)", Screen::VoucherEntry),
+                    ("Day Book", Screen::DayBook),
+                    ("Balance Sheet", Screen::BalanceSheet),
+                    ("Profit & Loss A/c", Screen::ProfitAndLoss),
+                    ("Trial Balance", Screen::TrialBalance),
+                    ("Stock Summary", Screen::StockSummary),
+                    ("GSTR-1 / GSTR-3B (GST Returns)", Screen::GstReturns),
+                    ("Invoice Preview & PDF / UPI QR", Screen::InvoicePreview),
+                    ("Import PDF Invoice -> Journal", Screen::PdfImport),
+                    ("Payroll & Employees (Ctrl+F4)", Screen::Payroll),
+                    ("AI / MCP Server Setup", Screen::McpSetup),
+                    ("Yearly / Quarterly Audit Prep (Ind AS)", Screen::AuditPrep),
+                    ("Banking & Reconciliation", Screen::Banking),
+                    ("Masters (Ledgers, Stock Items)", Screen::Masters),
+                    ("Company Settings & Bank Accounts", Screen::CompanySettings),
+                    ("Ratio Analysis", Screen::RatioAnalysis),
+                    ("Visual Analytics & Charts (Ind AS)", Screen::AnalyticsCharts),
+                    ("Bill-wise Outstanding & Aging", Screen::BillOutstanding),
+                    ("Ledger Statement", Screen::LedgerStatement),
+                    ("Group Company Consolidation", Screen::GroupCompany),
+                    ("Edit Log (Audit Trail)", Screen::EditLog),
+                ];
+                let q = self.goto_query.to_lowercase();
+                for (label, scr) in items {
+                    if q.is_empty() || label.to_lowercase().contains(&q) {
+                        if ui.button(label).clicked() {
+                            self.show_goto = false;
+                            self.navigate(scr);
+                        }
+                    }
+                }
+            });
+    }
+
+    fn draw_other_vouchers_modal(&mut self, ctx: &Context) {
+        egui::Window::new("All Voucher Types (F10)")
+            .collapsible(false)
+            .show(ctx, |ui| {
+                for vt in VoucherType::all() {
+                    if ui
+                        .button(format!("{} [{}] — {}", vt.label(), vt.shortcut(), vt.category()))
+                        .clicked()
+                    {
+                        self.reset_draft_voucher(*vt);
+                        self.show_other_vouchers = false;
+                        self.navigate(Screen::VoucherEntry);
+                    }
+                }
+            });
+    }
+
+    fn draw_gst_analysis_modal(&mut self, ctx: &Context) {
+        egui::Window::new("GST - Tax Analysis (Alt+A)")
+            .collapsible(false)
+            .show(ctx, |ui| {
+                let rows = build_hsn_summary(&self.draft_voucher);
+                for r in rows {
+                    ui.label(format!(
+                        "HSN {} | Taxable: ₹ {:.2} | CGST: ₹ {:.2} | SGST: ₹ {:.2} | IGST: ₹ {:.2}",
+                        r.hsn_sac, r.taxable_value, r.cgst, r.sgst, r.igst
+                    ));
+                }
+                if ui.button("Close (Esc)").clicked() {
+                    self.show_gst_analysis = false;
+                }
+            });
+    }
+
+    fn draw_company_create_modal(&mut self, ctx: &Context) {
+        egui::Window::new("Create New Company (Alt+K > Create)")
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Company Name:");
+                    ui.text_edit_singleline(&mut self.new_comp_name);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("State:");
+                    egui::ComboBox::from_id_salt("nc_state")
+                        .selected_text(format!(
+                            "{}-{}",
+                            INDIAN_STATES[self.new_comp_state_idx].0,
+                            INDIAN_STATES[self.new_comp_state_idx].1
+                        ))
+                        .show_ui(ui, |ui| {
+                            for (i, (c, n)) in INDIAN_STATES.iter().enumerate() {
+                                if ui.selectable_label(self.new_comp_state_idx == i, format!("{}-{}", c, n)).clicked() {
+                                    self.new_comp_state_idx = i;
+                                }
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("GSTIN:");
+                    ui.text_edit_singleline(&mut self.new_comp_gstin);
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Create Company").clicked() && !self.new_comp_name.trim().is_empty() {
+                        if let Err(e) = validate_gstin(&self.new_comp_gstin) {
+                            self.set_status(e, true);
+                        } else {
+                            let (sc, sn) = INDIAN_STATES[self.new_comp_state_idx];
+                            let cid = format!("comp_{}", chrono::Utc::now().timestamp_millis());
+                            let c = create_blank_company(
+                                &cid,
+                                self.new_comp_name.trim(),
+                                sn,
+                                sc,
+                                &self.new_comp_gstin.trim().to_uppercase(),
+                            );
+                            self.ws.companies.push(c);
+                            self.ws.active_company_id = cid;
+                            self.persist();
+                            self.new_comp_name.clear();
+                            self.new_comp_gstin.clear();
+                            self.show_company_create = false;
+                            self.set_status("New company created and activated", false);
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.show_company_create = false;
+                    }
+                });
+            });
+    }
+
+    fn draw_quick_ledger_modal(&mut self, ctx: &Context) {
+        egui::Window::new("Quick Ledger Creation (Alt+C)")
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Ledger Name:");
+                    ui.text_edit_singleline(&mut self.new_ledger_name);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("GSTIN:");
+                    ui.text_edit_singleline(&mut self.new_ledger_gstin);
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Create & Select").clicked() && !self.new_ledger_name.trim().is_empty() {
+                        let (sc, sn) = INDIAN_STATES[self.new_ledger_state_idx];
+                        let lid = format!("l_{}", chrono::Utc::now().timestamp_millis());
+                        let l = Ledger {
+                            id: lid.clone(),
+                            name: self.new_ledger_name.trim().into(),
+                            group: "Sundry Debtors".into(),
+                            opening_balance: 0.0,
+                            opening_drcr: DrCr::Dr,
+                            gstin: self.new_ledger_gstin.trim().to_uppercase(),
+                            state: sn.into(),
+                            state_code: sc.into(),
+                            pan: String::new(),
+                            address: String::new(),
+                            phone: String::new(),
+                            email: String::new(),
+                            credit_limit: 0.0,
+                            gst_rate: 0.0,
+                            is_bank_ledger: false,
+                            maintain_bill_by_bill: false,
+                            default_credit_days: 0,
+                        };
+                        self.active_company_mut().ledgers.push(l);
+                        self.draft_voucher.party_ledger_id = lid;
+                        self.persist();
+                        self.new_ledger_name.clear();
+                        self.show_quick_ledger = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.show_quick_ledger = false;
+                    }
+                });
+            });
+    }
+}
