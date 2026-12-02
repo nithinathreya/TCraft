@@ -205,8 +205,8 @@ impl InvoiceTemplate {
             Self::ModernMinimal => "Modern Minimal (Clean Indigo)",
             Self::CompactPos => "Compact / POS Receipt",
             Self::DetailedGstEInvoice => "Detailed GST & e-Invoice (IRN + HSN)",
-            Self::TallyGoodsInvoice => "Tally Goods Tax Invoice (Blue & Cream)",
-            Self::TallyServicesInvoice => "Tally Services Tax Invoice (Blue & Cream)",
+            Self::TallyGoodsInvoice => "Tcraft Goods Tax Invoice (Blue & Cream)",
+            Self::TallyServicesInvoice => "Tcraft Services Tax Invoice (Blue & Cream)",
         }
     }
     pub fn all() -> &'static [Self] {

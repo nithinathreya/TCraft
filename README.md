@@ -38,8 +38,8 @@ A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, In
   - `Modern Minimal (Clean Indigo)`
   - `Compact / POS Receipt`
   - `Detailed GST & e-Invoice (IRN + HSN)`
-  - `Tally Goods Tax Invoice (Blue & Cream)` — blue header banner, cream section/table headers, Consignee/Buyer blocks, dispatch/order grid, HSN/SAC tax analysis, Indian currency words, and UPI QR
-  - `Tally Services Tax Invoice (Blue & Cream)` — streamlined service invoice layout with `Particulars | SAC | Amount`
+  - `Tcraft Goods Tax Invoice (Blue & Cream)` — blue header banner, cream section/table headers, Consignee/Buyer blocks, dispatch/order grid, HSN/SAC tax analysis, Indian currency words, and UPI QR
+  - `Tcraft Services Tax Invoice (Blue & Cream)` — streamlined service invoice layout with `Particulars | SAC | Amount`
 - **PDF Invoice Import & Excel Export**: Extract text from PDF invoices into draft Journal vouchers; export invoices and audit working papers to `.xlsx`.
 - **Banking & BRS**: Bank account management, CSV bank statement import, auto-reconciliation, spot voucher creation, and BRS PDF export.
 - **Ind AS Audit Prep**: Yearly/quarterly Indian Accounting Standards audit checks and PDF/Excel working papers.
