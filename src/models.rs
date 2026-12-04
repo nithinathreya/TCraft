@@ -34,6 +34,18 @@ pub fn default_shortcuts() -> Vec<ShortcutBinding> {
         ShortcutBinding { action_id: "features".into(), label: "Company Features".into(), modifier: "None".into(), key: "F11".into() },
         ShortcutBinding { action_id: "security".into(), label: "Security & Audit".into(), modifier: "None".into(), key: "F12".into() },
         ShortcutBinding { action_id: "save_voucher".into(), label: "Accept & Save Voucher".into(), modifier: "Ctrl".into(), key: "A".into() },
+        ShortcutBinding { action_id: "debit_note".into(), label: "Debit Note Voucher".into(), modifier: "Alt".into(), key: "F5".into() },
+        ShortcutBinding { action_id: "credit_note".into(), label: "Credit Note Voucher".into(), modifier: "Alt".into(), key: "F6".into() },
+        ShortcutBinding { action_id: "day_book".into(), label: "Day Book".into(), modifier: "Alt".into(), key: "D".into() },
+        ShortcutBinding { action_id: "masters".into(), label: "Masters & XML Exchange".into(), modifier: "Alt".into(), key: "M".into() },
+        ShortcutBinding { action_id: "bill_outstanding".into(), label: "Bill-wise Outstanding & Aging".into(), modifier: "Alt".into(), key: "O".into() },
+        ShortcutBinding { action_id: "ledger_statement".into(), label: "Ledger Account Statement".into(), modifier: "Alt".into(), key: "S".into() },
+        ShortcutBinding { action_id: "analytics_charts".into(), label: "Visual Analytics & Charts".into(), modifier: "Alt".into(), key: "V".into() },
+        ShortcutBinding { action_id: "balance_sheet".into(), label: "Balance Sheet".into(), modifier: "Alt".into(), key: "B".into() },
+        ShortcutBinding { action_id: "profit_loss".into(), label: "Profit & Loss A/c".into(), modifier: "Alt".into(), key: "P".into() },
+        ShortcutBinding { action_id: "trial_balance".into(), label: "Trial Balance".into(), modifier: "Alt".into(), key: "T".into() },
+        ShortcutBinding { action_id: "ratio_analysis".into(), label: "Ratio Analysis".into(), modifier: "Alt".into(), key: "R".into() },
+        ShortcutBinding { action_id: "edit_log".into(), label: "Edit Log (Audit Trail)".into(), modifier: "Alt".into(), key: "E".into() },
     ]
 }
 

@@ -298,6 +298,11 @@ impl TallyApp {
             audit_log_to: String::new(),
         };
         app.reset_draft_voucher(VoucherType::Sales);
+        for def in default_shortcuts() {
+            if !app.ws.shortcuts.iter().any(|s| s.action_id == def.action_id) {
+                app.ws.shortcuts.push(def);
+            }
+        }
         if let Some(v) = app.active_company().vouchers.first() {
             app.preview_voucher_id = Some(v.id.clone());
         }
@@ -782,6 +787,31 @@ impl TallyApp {
                 "save_voucher" if self.screen == Screen::VoucherEntry => {
                     self.save_draft_voucher();
                 }
+                "debit_note" => {
+                    self.reset_draft_voucher(VoucherType::DebitNote);
+                    self.navigate(Screen::VoucherEntry);
+                }
+                "credit_note" => {
+                    self.reset_draft_voucher(VoucherType::CreditNote);
+                    self.navigate(Screen::VoucherEntry);
+                }
+                "day_book" => self.navigate(Screen::DayBook),
+                "masters" => self.navigate(Screen::Masters),
+                "bill_outstanding" => self.navigate(Screen::BillOutstanding),
+                "ledger_statement" => {
+                    if self.stmt_ledger_id.is_empty() {
+                        if let Some(first) = self.active_company().ledgers.first() {
+                            self.stmt_ledger_id = first.id.clone();
+                        }
+                    }
+                    self.navigate(Screen::LedgerStatement);
+                }
+                "analytics_charts" => self.navigate(Screen::AnalyticsCharts),
+                "balance_sheet" => self.navigate(Screen::BalanceSheet),
+                "profit_loss" => self.navigate(Screen::ProfitAndLoss),
+                "trial_balance" => self.navigate(Screen::TrialBalance),
+                "ratio_analysis" => self.navigate(Screen::RatioAnalysis),
+                "edit_log" => self.navigate(Screen::EditLog),
                 _ => {}
             }
         }
@@ -4157,10 +4187,10 @@ impl TallyApp {
                 let items = [
                     ("Gateway of TCraft", Screen::Gateway),
                     ("Sales Voucher (F8)", Screen::VoucherEntry),
-                    ("Day Book", Screen::DayBook),
-                    ("Balance Sheet", Screen::BalanceSheet),
-                    ("Profit & Loss A/c", Screen::ProfitAndLoss),
-                    ("Trial Balance", Screen::TrialBalance),
+                    ("Day Book (Alt+D)", Screen::DayBook),
+                    ("Balance Sheet (Alt+B)", Screen::BalanceSheet),
+                    ("Profit & Loss A/c (Alt+P)", Screen::ProfitAndLoss),
+                    ("Trial Balance (Alt+T)", Screen::TrialBalance),
                     ("Stock Summary", Screen::StockSummary),
                     ("GSTR-1 / GSTR-3B (GST Returns)", Screen::GstReturns),
                     ("Invoice Preview & PDF / UPI QR", Screen::InvoicePreview),
@@ -4169,14 +4199,14 @@ impl TallyApp {
                     ("AI / MCP Server Setup", Screen::McpSetup),
                     ("Yearly / Quarterly Audit Prep (Ind AS)", Screen::AuditPrep),
                     ("Banking & Reconciliation", Screen::Banking),
-                    ("Masters (Ledgers, Stock Items)", Screen::Masters),
-                    ("Company Settings & Bank Accounts", Screen::CompanySettings),
-                    ("Ratio Analysis", Screen::RatioAnalysis),
-                    ("Visual Analytics & Charts (Ind AS)", Screen::AnalyticsCharts),
-                    ("Bill-wise Outstanding & Aging", Screen::BillOutstanding),
-                    ("Ledger Statement", Screen::LedgerStatement),
+                    ("Masters & Tally XML (Alt+M)", Screen::Masters),
+                    ("Company Settings, SQLite & Backup (Alt+K)", Screen::CompanySettings),
+                    ("Ratio Analysis (Alt+R)", Screen::RatioAnalysis),
+                    ("Visual Analytics & Charts (Alt+V)", Screen::AnalyticsCharts),
+                    ("Bill-wise Outstanding & Aging (Alt+O)", Screen::BillOutstanding),
+                    ("Ledger Statement (Alt+S)", Screen::LedgerStatement),
                     ("Group Company Consolidation", Screen::GroupCompany),
-                    ("Edit Log (Audit Trail)", Screen::EditLog),
+                    ("Edit Log / Audit Trail (Alt+E)", Screen::EditLog),
                 ];
                 let q = self.goto_query.to_lowercase();
                 for (label, scr) in items {

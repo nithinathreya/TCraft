@@ -794,3 +794,22 @@ fn verify_sqlite_persistence_preserves_ind_as_invariants() {
     let _ = std::fs::remove_file(&db_path);
     let _ = std::fs::remove_file(&json_path);
 }
+
+#[test]
+fn verify_default_shortcuts_have_no_conflicts() {
+    use std::collections::HashSet;
+    let shortcuts = default_shortcuts();
+    assert!(shortcuts.len() >= 26);
+    let mut actions = HashSet::new();
+    let mut combos = HashSet::new();
+    for s in &shortcuts {
+        assert!(actions.insert(s.action_id.as_str()), "Duplicate action_id: {}", s.action_id);
+        assert!(
+            combos.insert((s.modifier.as_str(), s.key.as_str())),
+            "Duplicate keybinding {}+{} for {}",
+            s.modifier,
+            s.key,
+            s.action_id
+        );
+    }
+}

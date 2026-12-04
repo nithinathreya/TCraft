@@ -54,7 +54,7 @@ A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, In
 ### Masters, Utilities & Verification
 - **Masters Management**: Ledgers (with GSTIN, state, opening balance, and bill-by-bill flag), Stock Items (HSN/SAC, GST %, UOM, godown), Custom Account Groups, Units of Measure, Cost Centres, and Employees/Payroll.
 - **Accounting Calculator (`Ctrl+N`)**: Supports operator precedence, parentheses, comma-formatted numbers, and business percentage formulas (e.g., `50000 + 18%`, `12500 - 5%`, `18%`).
-- **Keyboard-First Navigation**: `Alt+G` (Go To palette), `Alt+K` (Company Settings), `F3` (Switch Company), `F4`–`F12`, `Ctrl+A` (Accept & Save), `Esc` (Back).
+- **Keyboard-First Navigation**: `Alt+G` (Go To palette), `Alt+K` (Company Settings), `F3` (Switch Company), `F4`–`F12`, `Alt+F5`/`Alt+F6` (Debit/Credit Note), `Alt+D` (Day Book), `Alt+M` (Masters), `Alt+O` (Bill-wise Outstanding), `Alt+S` (Ledger Statement), `Alt+V` (Visual Analytics Charts), `Alt+B`/`Alt+P`/`Alt+T`/`Alt+R` (Balance Sheet / P&L / Trial Balance / Ratios), `Alt+E` (Edit Log), `Ctrl+A` (Accept & Save), `Ctrl+N` (Calculator), `Esc` (Back).
 - **Ind AS & CA Exam Mathematical Verification (`ind_as_verification.rs`)**: 19 automated unit tests verifying algebraic conservation laws across Ind AS 1, Ind AS 2, Ind AS 7, Ind AS 109, GST/GSTR-3B, CA Intermediate Final Accounts & BRS practical problems, charts, and SQLite persistence.
 
 ---
