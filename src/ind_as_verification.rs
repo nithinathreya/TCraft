@@ -687,7 +687,7 @@ fn verify_calculator_audit_and_xml_invariants() {
     assert_eq!(imported, comp.ledgers.len());
 }
 
-/// Lean Mathematical Invariant Verification for all Ind AS & TallyPrime Charts:
+/// Lean Mathematical Invariant Verification for all Ind AS & TCraft Charts:
 /// 1) Schedule III Balance Sheet Segment Conservation: Sum(Assets) == total_assets, Sum(Liabilities) == total_liabilities
 /// 2) Ind AS 1 P&L Bar Consistency
 /// 3) Ind AS 2 Stock Chart Conservation: Sum(stock_bars) == closing_stock_value

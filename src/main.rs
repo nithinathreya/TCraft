@@ -264,7 +264,7 @@ fn run_self_test(out_path: &PathBuf) -> Result<(), String> {
         && export_audit_working_papers_pdf(&audit_pdf, &audit_q3).is_ok()
         && export_audit_to_excel(&audit_xlsx, &audit_yr).is_ok();
 
-    // Verify TallyPrime BRS & ICAI Bank Reconciliation
+    // Verify TCraft BRS & ICAI Bank Reconciliation
     let mut stmt_rows = parse_bank_statement_csv(
         "Date,Description,Instrument,Withdrawal,Deposit\n2026-11-21,CHQ-00412 Office Rent,CHQ-00412,35000.00,0\n2026-11-22,Bank SMS & Maintenance Charges,CHG-01,295.00,0\n",
     );

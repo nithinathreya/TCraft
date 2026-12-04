@@ -2,9 +2,10 @@
 
 A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, Indian GST, banking, UPI QR, visual analytics, and multi-template PDF invoicing application built with `eframe` / `egui` and backed by SQLite.
 
-[![Version](https://img.shields.io/badge/Version-0.0.1--alpha-blue.svg)](releases/0.0.1-alpha)
+[![Version](https://img.shields.io/badge/Version-0.0.2--alpha-blue.svg)](releases/0.0.2-alpha)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Changelog](https://img.shields.io/badge/Changelog-CHANGELOG.md-brightgreen.svg)](CHANGELOG.md)
 
 ---
 
@@ -13,7 +14,7 @@ A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, In
 ### Double-Entry Accounting & Vouchers
 - **Voucher Types**: Contra (`F4`), Payment (`F5`), Receipt (`F6`), Journal (`F7`), Sales (`F8`), Purchase (`F9`), Debit Note (`Alt+F5`), Credit Note (`Alt+F6`), Delivery Note, Receipt Note, Sales/Purchase Orders, Stock Journal, Physical Stock, and Payroll (`F10` for all voucher types).
 - **Voucher Modes**: Cycle between `Item Invoice`, `Accounting Invoice`, and `As Voucher` (`Ctrl+H`), plus Post-Dated (`Ctrl+T`) and Optional (`Ctrl+L`) toggles.
-- **Day Book & Edit Log**: Chronological voucher register with drill-down editing and an audit trail (`EditLogEntry`).
+- **Day Book & Edit Log**: Chronological voucher register with drill-down editing and an MCA Rule 11(g) audit trail (`EditLogEntry`) with search and date-range filtering.
 - **Bill-by-Bill Allocation & Aging**: Track `New Ref`, `Agst Ref`, `Advance`, and `On Account` bill references on vouchers, with Receivables & Payables Aging reports across `0–30`, `31–60`, `61–90`, and `>90` day overdue buckets.
 
 ### Financial Reporting & Visual Analytics (Ind AS / TCraft)
@@ -63,6 +64,7 @@ A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, In
 ```text
 app/
 ├── Cargo.toml
+├── CHANGELOG.md
 ├── LICENSE
 ├── README.md
 ├── .cargo/
@@ -72,9 +74,9 @@ app/
 ├── assets/
 │   ├── icon.png                    # 1024×1024 transparent TCraft app icon
 │   └── icon_512.png                # 512×512 embedded window/dock icon
-├── releases/0.0.1-alpha/
-│   ├── TCraft-0.0.1-alpha-macOS.dmg
-│   ├── TCraft-0.0.1-alpha-windows-x86_64.exe
+├── releases/0.0.2-alpha/
+│   ├── TCraft-0.0.2-alpha-macOS.dmg
+│   ├── TCraft-0.0.2-alpha-windows-x86_64.exe
 │   └── source.zip
 └── src/
     ├── main.rs                     # Application entrypoint, window icon & setup
