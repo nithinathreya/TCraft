@@ -9,7 +9,7 @@ on:
       version:
         description: 'Release version label'
         required: true
-        default: '0.0.1-alpha'
+        default: '0.0.2-alpha'
 
 jobs:
   build-windows:

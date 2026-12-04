@@ -31,6 +31,11 @@ pub fn default_tally_groups() -> Vec<AccountGroup> {
         AccountGroup { name: "Direct Expenses".into(), parent: "Primary".into(), nature: GroupNature::Expenses, is_gross_profit: true },
         AccountGroup { name: "Indirect Incomes".into(), parent: "Primary".into(), nature: GroupNature::Income, is_gross_profit: false },
         AccountGroup { name: "Indirect Expenses".into(), parent: "Primary".into(), nature: GroupNature::Expenses, is_gross_profit: false },
+        AccountGroup { name: "Branch / Divisions".into(), parent: "Primary".into(), nature: GroupNature::Liabilities, is_gross_profit: false },
+        AccountGroup { name: "Misc. Expenses (ASSET)".into(), parent: "Primary".into(), nature: GroupNature::Assets, is_gross_profit: false },
+        AccountGroup { name: "Suspense A/c".into(), parent: "Primary".into(), nature: GroupNature::Liabilities, is_gross_profit: false },
+        AccountGroup { name: "Bank OCC A/c".into(), parent: "Loans (Liability)".into(), nature: GroupNature::Liabilities, is_gross_profit: false },
+        AccountGroup { name: "Retained Earnings".into(), parent: "Capital Account".into(), nature: GroupNature::Liabilities, is_gross_profit: false },
     ]
 }
 

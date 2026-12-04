@@ -186,6 +186,9 @@ pub struct TallyApp {
     pub new_uom_formal: String,
     pub new_uom_uqc: String,
     pub new_ledger_billwise: bool,
+    pub audit_log_query: String,
+    pub audit_log_from: String,
+    pub audit_log_to: String,
 }
 
 impl TallyApp {
@@ -290,6 +293,9 @@ impl TallyApp {
             new_uom_formal: String::new(),
             new_uom_uqc: String::new(),
             new_ledger_billwise: false,
+            audit_log_query: String::new(),
+            audit_log_from: String::new(),
+            audit_log_to: String::new(),
         };
         app.reset_draft_voucher(VoucherType::Sales);
         if let Some(v) = app.active_company().vouchers.first() {
@@ -817,7 +823,7 @@ impl TallyApp {
         Self::apply_tally_theme(ctx);
         self.handle_shortcuts(ctx);
 
-        // Top Bar (TallyPrime Header)
+        // Top Bar (TCraft Header)
         egui::TopBottomPanel::top("tally_top_bar").show(ctx, |ui| {
             self.draw_top_bar(ui);
         });
@@ -845,7 +851,7 @@ impl TallyApp {
             });
         });
 
-        // Right Button Bar (TallyPrime F2-F12)
+        // Right Button Bar (TCraft F2-F12)
         egui::SidePanel::right("tally_right_bar")
             .exact_width(172.0)
             .resizable(false)
@@ -3463,11 +3469,48 @@ impl TallyApp {
     }
 
     fn draw_edit_log(&mut self, ui: &mut Ui) {
-        ui.heading("Edit Log (MCA Audit Trail)");
+        ui.heading("Edit Log (MCA Rule 11(g) Audit Trail)");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Search (Voucher / Entity / User):");
+            ui.add(egui::TextEdit::singleline(&mut self.audit_log_query).desired_width(180.0));
+            ui.label("From (YYYY-MM-DD):");
+            ui.add(egui::TextEdit::singleline(&mut self.audit_log_from).desired_width(95.0));
+            ui.label("To (YYYY-MM-DD):");
+            ui.add(egui::TextEdit::singleline(&mut self.audit_log_to).desired_width(95.0));
+            if ui.small_button("Clear").clicked() {
+                self.audit_log_query.clear();
+                self.audit_log_from.clear();
+                self.audit_log_to.clear();
+            }
+        });
         ui.separator();
         let comp = self.active_company();
+        let q = self.audit_log_query.trim().to_lowercase();
+        let from = self.audit_log_from.trim();
+        let to = self.audit_log_to.trim();
+        let mut shown = 0usize;
         for e in comp.edit_logs.iter().rev() {
+            let date_part = e.timestamp.get(..10).unwrap_or("");
+            if !from.is_empty() && date_part < from {
+                continue;
+            }
+            if !to.is_empty() && date_part > to {
+                continue;
+            }
+            if !q.is_empty()
+                && !e.entity_id.to_lowercase().contains(&q)
+                && !e.entity_type.to_lowercase().contains(&q)
+                && !e.summary.to_lowercase().contains(&q)
+                && !e.action.to_lowercase().contains(&q)
+                && !e.user.to_lowercase().contains(&q)
+            {
+                continue;
+            }
             ui.label(format!("[{}] {} | {} ({}) — {} (by {})", e.timestamp, e.action, e.entity_type, e.entity_id, e.summary, e.user));
+            shown += 1;
+        }
+        if shown == 0 {
+            ui.label("No audit log entries match the current filter.");
         }
     }
 
