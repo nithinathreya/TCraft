@@ -328,6 +328,7 @@ pub fn create_blank_company(id: &str, name: &str, state: &str, state_code: &str,
         }],
         vouchers: Vec::new(),
         edit_logs: Vec::new(),
+        portals: crate::models::PortalSettings::default(),
     }
 }
 
@@ -354,6 +355,7 @@ pub fn create_default_workspace() -> WorkspaceData {
         is_default: true,
         cheque_printing_enabled: true,
         opening_balance: 450_000.0,
+        portal_url: "https://netbanking.hdfcbank.com".into(),
     });
 
     c1.ledgers.retain(|l| l.id != "l_blank_capital");
@@ -823,6 +825,7 @@ pub fn create_default_workspace() -> WorkspaceData {
         is_default: true,
         cheque_printing_enabled: true,
         opening_balance: 180_000.0,
+        portal_url: "https://infinity.icicibank.com".into(),
     });
 
     WorkspaceData {

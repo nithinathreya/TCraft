@@ -2,7 +2,7 @@
 
 A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, Indian GST, banking, UPI QR, visual analytics, and multi-template PDF invoicing application built with `eframe` / `egui` and backed by SQLite.
 
-[![Version](https://img.shields.io/badge/Version-0.0.2--alpha-blue.svg)](releases/0.0.2-alpha)
+[![Version](https://img.shields.io/badge/Version-0.0.3--alpha-blue.svg)](releases/0.0.3-alpha)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Changelog](https://img.shields.io/badge/Changelog-CHANGELOG.md-brightgreen.svg)](CHANGELOG.md)
@@ -33,7 +33,7 @@ A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, In
 - **Group Company Consolidation**: Multi-company consolidated view.
 
 ### Indian GST, Invoicing & Banking
-- **GST Compliance**: GSTIN validation, automatic Intra-State (`CGST` + `SGST`) vs. Inter-State (`IGST`) tax calculation, HSN summary, `GSTR-1`, `GSTR-3B`, and mock IRN / e-Invoice generation.
+- **GST Compliance & IMS Queue (`gst.rs`, `gst_ims.rs`)**: GSTIN validation, automatic Intra-State (`CGST` + `SGST`) vs. Inter-State (`IGST`) tax calculation, HSN summary, `GSTR-1`, `GSTR-3B`, mock IRN / e-Invoice generation, and a resilient SQLite-backed GST/IMS sync queue with `reqwest` retry/backoff.
 - **Multi-Template PDF Invoicing & Live Preview**:
   - `Classic Tax Invoice (TCraft Standard)`
   - `Modern Minimal (Clean Indigo)`
@@ -42,11 +42,12 @@ A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, In
   - `Tcraft Goods Tax Invoice (Blue & Cream)` — blue header banner, cream section/table headers, Consignee/Buyer blocks, dispatch/order grid, HSN/SAC tax analysis, Indian currency words, and UPI QR
   - `Tcraft Services Tax Invoice (Blue & Cream)` — streamlined service invoice layout with `Particulars | SAC | Amount`
 - **PDF Invoice Import & Excel Export**: Extract text from PDF invoices into draft Journal vouchers; export invoices and audit working papers to `.xlsx`.
-- **Banking & BRS**: Bank account management, CSV bank statement import, auto-reconciliation, spot voucher creation, and BRS PDF export.
+- **Banking, BRS & PrimeBanking Webhooks (`brs.rs`, `api_server.rs`)**: Bank account management (with per-bank NetBanking URLs & UPI QR), CSV bank statement import, auto-reconciliation, spot voucher creation, BRS PDF export, and an `axum` + `tokio::sync::mpsc` webhook listener for real-time bank callbacks.
+- **Banking & GST Websites Configuration**: Dedicated **Company Settings (`Alt+K`) → `🌐 Banking & GST Websites`** tab to configure and launch GST Portal, e-Invoice (IRP), e-Way Bill, GST IMS API, GSP credentials, Corporate/NetBanking portals (with quick presets), and Webhook listener settings.
 - **Ind AS Audit Prep**: Yearly/quarterly Indian Accounting Standards audit checks and PDF/Excel working papers.
 
 ### SQLite Storage, Backups & Data Exchange
-- **SQLite Database Persistence (`sqlite_store.rs`)**: Stores all workspace and company data in `tcraft.db` (`workspace_meta`, `companies`, `ledgers_index`, and `vouchers_index` tables with structured JSON payloads) and automatically migrates legacy `workspace.json`.
+- **SQLite Database Persistence, Chunked Migration & Encrypted Backups (`sqlite_store.rs`, `backup_scheduler.rs`)**: Stores all workspace and company data in `tcraft.db` (`workspace_meta`, `companies`, `ledgers_index`, `vouchers_index`, and `migration_state` tables) with pausable chunked migrations, full JSON export/import, and `.tcbak` (Gzip + AES-256-GCM) sealed backups.
 - **Full Database JSON Export & Import**: Export the entire SQLite database (workspace + all 4 SQLite tables) into a single `.json` file and restore/import from JSON under **Company Settings → Identity & Dates**.
 - **Tally-Compatible XML Exchange**: Export and import Ledger masters using standard `<ENVELOPE><TALLYMESSAGE><LEDGER>` XML format.
 - **Multi-Company & Backups**: Create, switch, backup (JSON), restore, and delete companies.
@@ -55,7 +56,9 @@ A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, In
 - **Masters Management**: Ledgers (with GSTIN, state, opening balance, and bill-by-bill flag), Stock Items (HSN/SAC, GST %, UOM, godown), Custom Account Groups, Units of Measure, Cost Centres, and Employees/Payroll.
 - **Accounting Calculator (`Ctrl+N`)**: Supports operator precedence, parentheses, comma-formatted numbers, and business percentage formulas (e.g., `50000 + 18%`, `12500 - 5%`, `18%`).
 - **Keyboard-First Navigation**: `Alt+G` (Go To palette), `Alt+K` (Company Settings), `F3` (Switch Company), `F4`–`F12`, `Alt+F5`/`Alt+F6` (Debit/Credit Note), `Alt+D` (Day Book), `Alt+M` (Masters), `Alt+O` (Bill-wise Outstanding), `Alt+S` (Ledger Statement), `Alt+V` (Visual Analytics Charts), `Alt+B`/`Alt+P`/`Alt+T`/`Alt+R` (Balance Sheet / P&L / Trial Balance / Ratios), `Alt+E` (Edit Log), `Ctrl+A` (Accept & Save), `Ctrl+N` (Calculator), `Esc` (Back).
-- **Ind AS & CA Exam Mathematical Verification (`ind_as_verification.rs`)**: 19 automated unit tests verifying algebraic conservation laws across Ind AS 1, Ind AS 2, Ind AS 7, Ind AS 109, GST/GSTR-3B, CA Intermediate Final Accounts & BRS practical problems, charts, and SQLite persistence.
+- **SmartFind Universal Search (`smart_find.rs`)**: Sub-millisecond trigram & inverted-index fuzzy search across Ledgers, Vouchers, Stock Items, and Employees inside `Alt+G` (Go To).
+- **Core Engine Optimizations (`accounting.rs`)**: `rayon` parallel aggregation and `dashmap::DashMap` concurrent ledger balance caching.
+- **Ind AS & Architecture Verification Suite**: 26 automated unit tests verifying algebraic conservation laws across Ind AS 1, Ind AS 2, Ind AS 7, Ind AS 109, GST/GSTR-3B, IMS queue, Axum JSON API & webhooks, SmartFind, encrypted backups, chunked migrations, and SQLite persistence.
 
 ---
 
@@ -74,18 +77,22 @@ app/
 ├── assets/
 │   ├── icon.png                    # 1024×1024 transparent TCraft app icon
 │   └── icon_512.png                # 512×512 embedded window/dock icon
-├── releases/0.0.2-alpha/
-│   ├── TCraft-0.0.2-alpha-macOS.dmg
-│   ├── TCraft-0.0.2-alpha-windows-x86_64.exe
+├── releases/0.0.3-alpha/
+│   ├── TCraft-0.0.3-alpha-macOS.dmg
+│   ├── TCraft-0.0.3-alpha-windows-x86_64.exe
 │   └── source.zip
 └── src/
     ├── main.rs                     # Application entrypoint, window icon & setup
-    ├── models.rs                   # Domain structs & enums (Company, Ledger, Voucher, BillAllocation, InvoiceTemplate)
-    ├── accounting.rs               # Trial balance, P&L, Balance Sheet, Stock Summary & Ledger Statement
+    ├── models.rs                   # Domain structs & enums (Company, PortalSettings, BankAccount, Voucher)
+    ├── accounting.rs               # Rayon-parallel Trial balance, P&L, Balance Sheet, Stock & Ledger Statement
+    ├── api_server.rs               # Axum JSON API & tokio::sync::mpsc PrimeBanking webhook worker
+    ├── backup_scheduler.rs         # Gzip + AES-256-GCM (.tcbak) sealed encrypted backups
     ├── bill_allocation.rs          # Bill-by-bill reconciliation & Receivables/Payables aging
     ├── charts.rs                   # Ind AS & TCraft procedural egui analytics charts
-    ├── sqlite_store.rs             # SQLite persistence (tcraft.db) & full JSON database export/import
+    ├── sqlite_store.rs             # SQLite persistence (tcraft.db), chunked migrations & JSON export/import
     ├── gst.rs                      # GSTIN validation, CGST/SGST/IGST, GSTR-1/3B, Indian currency words
+    ├── gst_ims.rs                  # Resilient SQLite-backed GST/IMS sync queue with reqwest retry/backoff
+    ├── smart_find.rs               # Trigram & inverted-index fuzzy search (Alt+G)
     ├── brs.rs                      # Bank Reconciliation Statement & CSV auto-reconcile
     ├── audit.rs                    # Ind AS audit checks & working papers PDF export
     ├── calculator.rs               # Accounting expression & percentage evaluator
@@ -110,7 +117,7 @@ app/
 
 ### Build, Test & Run
 ```bash
-# Run all 19 unit & Ind AS verification tests
+# Run all 26 unit & verification tests
 cargo test
 
 # Build release binary

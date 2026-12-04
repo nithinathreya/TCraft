@@ -106,6 +106,50 @@ pub struct Company {
     pub gst_registrations: Vec<GstRegistration>,
     pub vouchers: Vec<Voucher>,
     pub edit_logs: Vec<EditLogEntry>,
+    #[serde(default)]
+    pub portals: PortalSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PortalSettings {
+    // GST Websites & APIs
+    pub gst_portal_url: String,
+    pub einvoice_portal_url: String,
+    pub ewaybill_portal_url: String,
+    pub gst_ims_api_url: String,
+    pub gst_portal_username: String,
+    pub gst_gsp_client_id: String,
+    pub gst_gsp_client_secret: String,
+    pub gst_auto_sync_ims: bool,
+    // Banking Websites & PrimeBanking Webhooks
+    pub bank_portal_url: String,
+    pub bank_api_endpoint: String,
+    pub webhook_port: u16,
+    pub webhook_secret: String,
+    pub webhook_callback_url: String,
+    pub bank_auto_reconcile_webhooks: bool,
+}
+
+impl Default for PortalSettings {
+    fn default() -> Self {
+        Self {
+            gst_portal_url: "https://www.gst.gov.in".into(),
+            einvoice_portal_url: "https://einvoice1.gst.gov.in".into(),
+            ewaybill_portal_url: "https://ewaybillgst.gov.in".into(),
+            gst_ims_api_url: "https://api.gst.gov.in/ims/v1/invoices".into(),
+            gst_portal_username: String::new(),
+            gst_gsp_client_id: String::new(),
+            gst_gsp_client_secret: String::new(),
+            gst_auto_sync_ims: false,
+            bank_portal_url: "https://netbanking.hdfcbank.com".into(),
+            bank_api_endpoint: String::new(),
+            webhook_port: 8787,
+            webhook_secret: "tcraft-webhook-secret".into(),
+            webhook_callback_url: "http://127.0.0.1:8787/api/v1/webhooks/bank".into(),
+            bank_auto_reconcile_webhooks: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,6 +222,8 @@ pub struct BankAccount {
     pub is_default: bool,
     pub cheque_printing_enabled: bool,
     pub opening_balance: f64,
+    #[serde(default)]
+    pub portal_url: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

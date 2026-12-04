@@ -1,6 +1,6 @@
 [package]
 name = "tcraft"
-version = "0.0.2-alpha"
+version = "0.0.3-alpha"
 edition = "2021"
 description = "Cross-platform (macOS & Linux) TCraft GST-compliant accounting, inventory, banking, UPI QR, and PDF invoicing desktop app in Rust"
 
@@ -16,3 +16,11 @@ directories = "5.0"
 winit = "0.30"
 rfd = "0.15"
 rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+axum = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rayon = "1.10"
+dashmap = "6.1"
+flate2 = "1.0"
+sha2 = "0.10"
+aes-gcm = "0.10"

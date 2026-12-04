@@ -60,6 +60,14 @@ fn open_and_init(db_path: &Path) -> Result<Connection, String> {
             data_json TEXT NOT NULL,
             PRIMARY KEY (company_id, voucher_id)
         );
+        CREATE TABLE IF NOT EXISTS migration_state (
+            migration_name TEXT PRIMARY KEY,
+            last_migrated_rowid INTEGER NOT NULL,
+            processed_rows INTEGER NOT NULL,
+            total_rows INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
         ",
     )
     .map_err(|e| format!("SQLite schema error: {}", e))?;
@@ -374,6 +382,115 @@ pub fn import_database_from_json(json_path: &Path) -> Result<WorkspaceData, Stri
     Err("File is not a valid TCraft SQLite JSON export or WorkspaceData JSON".to_string())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChunkedMigrationState {
+    pub migration_name: String,
+    pub last_migrated_rowid: i64,
+    pub processed_rows: usize,
+    pub total_rows: usize,
+    pub status: String, // "Idle" | "Paused" | "Completed"
+    pub updated_at: String,
+}
+
+pub fn get_migration_state(db_path: &Path, migration_name: &str) -> Result<ChunkedMigrationState, String> {
+    let conn = open_and_init(db_path)?;
+    let total_rows: usize = conn
+        .query_row("SELECT COUNT(*) FROM vouchers_index", [], |r| r.get::<_, i64>(0))
+        .unwrap_or(0) as usize;
+    let existing = conn.query_row(
+        "SELECT last_migrated_rowid, processed_rows, status, updated_at FROM migration_state WHERE migration_name = ?1",
+        params![migration_name],
+        |r| {
+            Ok(ChunkedMigrationState {
+                migration_name: migration_name.to_string(),
+                last_migrated_rowid: r.get(0)?,
+                processed_rows: r.get::<_, i64>(1)? as usize,
+                total_rows,
+                status: r.get(2)?,
+                updated_at: r.get(3)?,
+            })
+        },
+    );
+    Ok(existing.unwrap_or(ChunkedMigrationState {
+        migration_name: migration_name.to_string(),
+        last_migrated_rowid: 0,
+        processed_rows: 0,
+        total_rows,
+        status: "Idle".into(),
+        updated_at: String::new(),
+    }))
+}
+
+/// Runs a single pausable chunk of background schema/data migration using `last_migrated_rowid`.
+pub fn run_chunked_migration_step(
+    db_path: &Path,
+    migration_name: &str,
+    chunk_size: usize,
+) -> Result<ChunkedMigrationState, String> {
+    let conn = open_and_init(db_path)?;
+    let state = get_migration_state(db_path, migration_name)?;
+    let mut stmt = conn
+        .prepare("SELECT rowid, company_id, voucher_id, data_json FROM vouchers_index WHERE rowid > ?1 ORDER BY rowid ASC LIMIT ?2")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![state.last_migrated_rowid, chunk_size as i64], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut last_rowid = state.last_migrated_rowid;
+    let mut count = 0usize;
+    for row in rows {
+        let (rowid, cid, vid, data_json) = row.map_err(|e| e.to_string())?;
+        // Validate & normalize JSON payload during migration chunk
+        if let Ok(v) = serde_json::from_str::<crate::models::Voucher>(&data_json) {
+            let normalized = serde_json::to_string(&v).map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE vouchers_index SET data_json = ?1 WHERE company_id = ?2 AND voucher_id = ?3",
+                params![normalized, cid, vid],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        last_rowid = rowid;
+        count += 1;
+    }
+
+    let processed = (state.processed_rows + count).min(state.total_rows);
+    let status = if count < chunk_size || processed >= state.total_rows {
+        "Completed".to_string()
+    } else {
+        "Paused".to_string()
+    };
+    let now = chrono::Utc::now().to_rfc3339();
+
+    conn.execute(
+        "INSERT INTO migration_state (migration_name, last_migrated_rowid, processed_rows, total_rows, status, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(migration_name) DO UPDATE SET
+            last_migrated_rowid = excluded.last_migrated_rowid,
+            processed_rows = excluded.processed_rows,
+            total_rows = excluded.total_rows,
+            status = excluded.status,
+            updated_at = excluded.updated_at",
+        params![migration_name, last_rowid, processed as i64, state.total_rows as i64, status, now],
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(ChunkedMigrationState {
+        migration_name: migration_name.to_string(),
+        last_migrated_rowid: last_rowid,
+        processed_rows: processed,
+        total_rows: state.total_rows,
+        status,
+        updated_at: now,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,6 +587,7 @@ mod tests {
             is_default: false,
             cheque_printing_enabled: true,
             opening_balance: 75000.0,
+            portal_url: "https://retail.onlinesbi.sbi".into(),
         });
         comp.ledgers.push(Ledger {
             id: "l_test_db".into(),
@@ -653,5 +771,30 @@ mod tests {
 
         let _ = fs::remove_file(&db_path);
         let _ = fs::remove_file(&json_path);
+    }
+
+    #[test]
+    fn test_pausable_chunked_migration_resumes_from_last_migrated_id() {
+        let ws = create_default_workspace();
+        let db_path = std::env::temp_dir().join("tcraft_chunk_mig_test.db");
+        let _ = fs::remove_file(&db_path);
+        save_workspace_to_sqlite(&db_path, &ws).unwrap();
+
+        // Step 1: Migrate 2 rows at a time
+        let s1 = run_chunked_migration_step(&db_path, "vouchers_v2_schema", 2).unwrap();
+        assert_eq!(s1.processed_rows, 2);
+        assert!(s1.total_rows >= 4);
+        assert_eq!(s1.status, "Paused");
+
+        // Step 2: Pause & resume from last_migrated_rowid
+        let s2 = run_chunked_migration_step(&db_path, "vouchers_v2_schema", 2).unwrap();
+        assert_eq!(s2.processed_rows, 4.min(s2.total_rows));
+
+        // Step 3: Finish remaining chunks
+        let s3 = run_chunked_migration_step(&db_path, "vouchers_v2_schema", 1000).unwrap();
+        assert_eq!(s3.status, "Completed");
+        assert_eq!(s3.processed_rows, s3.total_rows);
+
+        let _ = fs::remove_file(&db_path);
     }
 }

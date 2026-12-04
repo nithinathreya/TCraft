@@ -1,6 +1,8 @@
 use crate::gst::round2;
 use crate::models::{Company, DrCr, GroupNature, Ledger, VoucherType};
-use std::collections::BTreeMap;
+use dashmap::DashMap;
+use rayon::prelude::*;
+use std::collections::{BTreeMap, HashMap};
 
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
@@ -167,20 +169,39 @@ pub fn compute_financials(company: &Company, include_post_dated: bool) -> Financ
         );
     }
 
-    for v in &company.vouchers {
-        if v.is_optional || v.is_cancelled || (v.is_post_dated && !include_post_dated) {
-            continue;
-        }
-        if !v.voucher_type.affects_accounts() {
-            continue;
-        }
-        for e in &v.entries {
-            if let Some(lb) = map.get_mut(&e.ledger_id) {
+    // Parallel aggregation of voucher entries across CPU cores via Rayon
+    let period_totals: HashMap<String, (f64, f64)> = company
+        .vouchers
+        .par_iter()
+        .filter(|v| {
+            !v.is_optional
+                && !v.is_cancelled
+                && (!v.is_post_dated || include_post_dated)
+                && v.voucher_type.affects_accounts()
+        })
+        .fold(HashMap::<String, (f64, f64)>::new, |mut acc, v| {
+            for e in &v.entries {
+                let entry = acc.entry(e.ledger_id.clone()).or_insert((0.0, 0.0));
                 match e.drcr {
-                    DrCr::Dr => lb.period_dr = round2(lb.period_dr + e.amount),
-                    DrCr::Cr => lb.period_cr = round2(lb.period_cr + e.amount),
+                    DrCr::Dr => entry.0 = round2(entry.0 + e.amount),
+                    DrCr::Cr => entry.1 = round2(entry.1 + e.amount),
                 }
             }
+            acc
+        })
+        .reduce(HashMap::new, |mut a, b| {
+            for (k, (dr, cr)) in b {
+                let e = a.entry(k).or_insert((0.0, 0.0));
+                e.0 = round2(e.0 + dr);
+                e.1 = round2(e.1 + cr);
+            }
+            a
+        });
+
+    for (lid, (dr, cr)) in period_totals {
+        if let Some(lb) = map.get_mut(&lid) {
+            lb.period_dr = round2(lb.period_dr + dr);
+            lb.period_cr = round2(lb.period_cr + cr);
         }
     }
 
@@ -500,4 +521,35 @@ pub fn compute_ledger_statement(
         closing_balance: round2(running_net.abs()),
         closing_drcr: if running_net >= 0.0 { DrCr::Dr } else { DrCr::Cr },
     })
+}
+
+/// Lock-free concurrent cache of ledger closing balances backed by `DashMap`
+/// for multi-threaded API & UI reads/writes without global map locking.
+pub struct LedgerBalanceCache {
+    balances: DashMap<String, (f64, DrCr)>,
+}
+
+impl LedgerBalanceCache {
+    pub fn new() -> Self {
+        Self {
+            balances: DashMap::new(),
+        }
+    }
+
+    pub fn refresh(&self, company: &Company) {
+        let computed: Vec<(String, (f64, DrCr))> = company
+            .ledgers
+            .par_iter()
+            .map(|l| (l.id.clone(), ledger_closing_balance(company, l)))
+            .collect();
+        self.balances.clear();
+        for (id, bal) in computed {
+            self.balances.insert(id, bal);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn get(&self, ledger_id: &str) -> Option<(f64, DrCr)> {
+        self.balances.get(ledger_id).map(|v| *v.value())
+    }
 }

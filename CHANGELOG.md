@@ -2,6 +2,23 @@
 
 All notable changes to **TCraft** are documented in this file.
 
+## [0.0.3-alpha] - 2026-12-04
+
+### Added
+- **Banking & GST Websites Settings (`Company Settings -> Banking & GST Websites`)**: Added persisted `PortalSettings` on `Company` and `portal_url` on `BankAccount` for configuring GST Portal, e-Invoice (IRP), e-Way Bill, GST IMS Sync API, GSP credentials, Corporate/NetBanking websites (with HDFC, ICICI, SBI, Axis, Kotak presets), Open Banking API, and PrimeBanking Webhook port/secret/callback URL, with one-click `🔗 Open` portal buttons and quick links from **GST Returns** and **Banking**.
+- **Native JSON API & PrimeBanking Async Webhooks (`api_server.rs`)**: Added `axum` REST endpoints (`GET /health`, `GET/POST /api/v1/ledgers`, `GET/POST /api/v1/vouchers`, `GET /api/v1/reports/financials`, `POST /api/v1/webhooks/bank`) and a `tokio::sync::mpsc` background worker with HMAC-SHA256 signature verification and automatic voucher reconciliation.
+- **Resilient GST & IMS Sync Queue (`gst_ims.rs`)**: Added SQLite-backed `gst_ims_queue` state machine (`Pending`, `RetryScheduled`, `Synced`, `Rejected`) with `reqwest` retry/backoff and non-blocking UI sync (`spawn_ims_sync_thread`).
+- **SmartFind Universal Search (`smart_find.rs`)**: Added trigram + inverted-index fuzzy search across Ledgers, Vouchers, Stock Items, and Employees wired into `Alt+G` (Go To).
+- **Pausable Chunked DB Migration (`sqlite_store.rs`)**: Added `migration_state` tracking (`last_migrated_rowid`, `processed_rows`, `total_rows`) for resumable chunked migrations.
+- **Sealed Encrypted Backups (`backup_scheduler.rs`)**: Added Gzip (`flate2`) + AES-256-GCM (`aes-gcm` + `sha2`) `.tcbak` backup creation, restore, and tamper detection.
+- **Core Engine Optimizations (`accounting.rs`)**: Added `rayon` parallel aggregation in `compute_financials` and lock-free `dashmap::DashMap` `LedgerBalanceCache`.
+
+### Changed
+- **API & Webhook Configuration**: `spawn_api_server_thread` now uses the company's configured `webhook_port` and `webhook_secret` instead of hardcoded defaults.
+- **Verification Suite**: Expanded automated unit tests from 19 to 26 passing tests, compiling with zero warnings.
+
+---
+
 ## [0.0.2-alpha] - 2026-12-04
 
 ### Added

@@ -1,16 +1,20 @@
 mod accounting;
+mod api_server;
 mod audit;
+mod backup_scheduler;
 mod bill_allocation;
 mod brs;
 mod calculator;
 mod charts;
 mod excel_export;
 mod gst;
+mod gst_ims;
 mod mcp;
 mod models;
 mod pdf_export;
 mod pdf_import;
 mod sample_data;
+mod smart_find;
 mod sqlite_store;
 mod ui;
 mod upi;
@@ -150,6 +154,7 @@ fn run_self_test(out_path: &PathBuf) -> Result<(), String> {
         is_default: false,
         cheque_printing_enabled: true,
         opening_balance: 50_000.0,
+        portal_url: "https://retail.onlinesbi.sbi".into(),
     };
     app.active_company_mut().bank_accounts.push(bank.clone());
     let upi_uri = build_upi_uri(&bank, 160_480.0, "INV/26-27/001", "Payment");

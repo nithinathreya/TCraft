@@ -1,7 +1,9 @@
 use crate::accounting::{compute_financials, compute_ledger_statement, ledger_closing_balance};
+use crate::api_server::{compute_webhook_signature, spawn_api_server_thread};
 use crate::audit::{
     export_audit_working_papers_pdf, run_indian_audit, AuditCheckStatus, AuditPeriodKind,
 };
+use crate::backup_scheduler::{create_encrypted_backup, restore_encrypted_backup};
 use crate::bill_allocation::{
     get_payables_ageing_report, get_pending_bills_for_ledger, get_receivables_ageing_report,
 };
@@ -17,6 +19,7 @@ use crate::gst::{
     generate_mock_irn, is_inter_state, round2, state_name_from_code, validate_gstin,
     INDIAN_STATES,
 };
+use crate::gst_ims::{enqueue_ims_job, list_ims_jobs, spawn_ims_sync_thread, validate_portal_url};
 use crate::models::*;
 use crate::pdf_export::{export_financial_report_pdf, export_invoice_pdf};
 use crate::pdf_import::{
@@ -27,7 +30,11 @@ use crate::sample_data::{
     create_blank_company, create_company_backup, export_report_as_json, restore_company_backup,
     save_workspace,
 };
-use crate::sqlite_store::{export_database_as_json, import_database_from_json, sqlite_db_path};
+use crate::smart_find::{SearchEntityKind, SmartFindIndex};
+use crate::sqlite_store::{
+    export_database_as_json, get_migration_state, import_database_from_json,
+    run_chunked_migration_step, sqlite_db_path,
+};
 use crate::upi::{build_upi_uri, generate_qr_color_image};
 use crate::xml_exchange::{export_ledgers_to_xml, import_ledgers_from_xml};
 use egui::{
@@ -128,6 +135,7 @@ pub struct TallyApp {
     pub bank_upi: String,
     pub bank_merchant: String,
     pub bank_opening: String,
+    pub bank_portal_url: String,
 
     // GST Period filter
     pub gst_period: String,
@@ -189,6 +197,9 @@ pub struct TallyApp {
     pub audit_log_query: String,
     pub audit_log_from: String,
     pub audit_log_to: String,
+    pub backup_passphrase: String,
+    pub api_server_url: String,
+    pub ims_sync_rx: Option<std::sync::mpsc::Receiver<Result<(usize, usize), String>>>,
 }
 
 impl TallyApp {
@@ -251,6 +262,7 @@ impl TallyApp {
             bank_upi: String::new(),
             bank_merchant: String::new(),
             bank_opening: "0".into(),
+            bank_portal_url: String::new(),
             gst_period: "2026-11".into(),
             excel_from_date: "2026-11-01".into(),
             excel_to_date: "2026-11-30".into(),
@@ -296,6 +308,9 @@ impl TallyApp {
             audit_log_query: String::new(),
             audit_log_from: String::new(),
             audit_log_to: String::new(),
+            backup_passphrase: "tcraft-backup-key".into(),
+            api_server_url: String::new(),
+            ims_sync_rx: None,
         };
         app.reset_draft_voucher(VoucherType::Sales);
         for def in default_shortcuts() {
@@ -812,7 +827,7 @@ impl TallyApp {
                 "trial_balance" => self.navigate(Screen::TrialBalance),
                 "ratio_analysis" => self.navigate(Screen::RatioAnalysis),
                 "edit_log" => self.navigate(Screen::EditLog),
-                _ => {}
+            _ => {}
             }
         }
     }
@@ -852,6 +867,19 @@ impl TallyApp {
     pub fn show(&mut self, ctx: &Context) {
         Self::apply_tally_theme(ctx);
         self.handle_shortcuts(ctx);
+
+        if let Some(rx) = &self.ims_sync_rx {
+            if let Ok(res) = rx.try_recv() {
+                match res {
+                    Ok((synced, deferred)) => self.set_status(
+                        format!("GST IMS sync complete: {} synced, {} deferred for retry", synced, deferred),
+                        false,
+                    ),
+                    Err(e) => self.set_status(format!("GST IMS sync error: {}", e), true),
+                }
+                self.ims_sync_rx = None;
+            }
+        }
 
         // Top Bar (TCraft Header)
         egui::TopBottomPanel::top("tally_top_bar").show(ctx, |ui| {
@@ -2447,10 +2475,47 @@ impl TallyApp {
     fn draw_gst_returns(&mut self, ui: &mut Ui) {
         let comp = self.active_company().clone();
         ui.heading("Indian GST Compliance — GSTR-1, GSTR-3B & e-Invoice");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Return Period Prefix (YYYY-MM or empty for all):");
             ui.add(egui::TextEdit::singleline(&mut self.gst_period).desired_width(100.0));
+            if ui.button("📤 Queue Sales to IMS Sync").clicked() {
+                let db_path = sqlite_db_path();
+                let mut queued = 0usize;
+                for v in &comp.vouchers {
+                    if !v.is_cancelled && !v.is_optional && v.voucher_type == VoucherType::Sales {
+                        if enqueue_ims_job(&db_path, &comp, v).is_ok() {
+                            queued += 1;
+                        }
+                    }
+                }
+                self.set_status(format!("Queued {} Sales invoices into SQLite GST/IMS state machine", queued), false);
+            }
+            if ui.button("🔄 Sync IMS Queue").clicked() {
+                let api_url = comp.portals.gst_ims_api_url.clone();
+                if let Err(e) = validate_portal_url(&api_url) {
+                    self.set_status(format!("Invalid GST IMS API URL: {}", e), true);
+                } else if api_url.trim().is_empty() {
+                    self.set_status("Set GST/IMS API URL in Company Settings -> Banking & GST Websites", true);
+                } else {
+                    self.ims_sync_rx = Some(spawn_ims_sync_thread(sqlite_db_path(), api_url.clone(), 2));
+                    self.set_status(format!("Syncing GST IMS queue to {}...", api_url), false);
+                }
+            }
+            if !comp.portals.gst_portal_url.trim().is_empty() && ui.button("🔗 Open GST Portal").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&comp.portals.gst_portal_url));
+            }
+            if ui.button("⚙ Configure GST Websites").clicked() {
+                self.settings_tab = 5;
+                self.navigate(Screen::CompanySettings);
+            }
         });
+        if let Ok(jobs) = list_ims_jobs(&sqlite_db_path()) {
+            if !jobs.is_empty() {
+                let pending = jobs.iter().filter(|j| j.state == crate::gst_ims::GstImsJobState::Pending || j.state == crate::gst_ims::GstImsJobState::RetryScheduled).count();
+                let synced = jobs.iter().filter(|j| j.state == crate::gst_ims::GstImsJobState::Synced).count();
+                ui.label(RichText::new(format!("GST/IMS Queue: {} total | {} pending/retry | {} synced", jobs.len(), pending, synced)).small().color(Color32::from_rgb(14, 92, 148)));
+            }
+        }
         ui.separator();
 
         let gstr1 = compute_gstr1(&comp, &self.gst_period);
@@ -2537,7 +2602,7 @@ impl TallyApp {
             }
         }
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Bank Ledger:");
             let b_name = comp
                 .ledgers
@@ -2554,6 +2619,19 @@ impl TallyApp {
                         }
                     }
                 });
+            let bank_site = comp
+                .bank_accounts
+                .iter()
+                .find(|b| !b.portal_url.trim().is_empty())
+                .map(|b| b.portal_url.clone())
+                .unwrap_or_else(|| comp.portals.bank_portal_url.clone());
+            if !bank_site.trim().is_empty() && ui.button("🔗 Open Bank Website").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&bank_site));
+            }
+            if ui.button("⚙ Banking Website & Webhook Settings").clicked() {
+                self.settings_tab = 5;
+                self.navigate(Screen::CompanySettings);
+            }
         });
         ui.separator();
 
@@ -2677,12 +2755,13 @@ impl TallyApp {
 
     fn draw_company_settings(&mut self, ctx: &Context, ui: &mut Ui) {
         ui.heading(format!("Company Settings — {}", self.active_company().name));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.settings_tab, 0, "Identity & Dates");
             ui.selectable_value(&mut self.settings_tab, 1, "F11: Features (GST/Inventory)");
             ui.selectable_value(&mut self.settings_tab, 2, "F12: Security & Audit");
             ui.selectable_value(&mut self.settings_tab, 3, "🏦 Bank Accounts & UPI QR");
             ui.selectable_value(&mut self.settings_tab, 4, "⌨ Keyboard Shortcuts");
+            ui.selectable_value(&mut self.settings_tab, 5, "🌐 Banking & GST Websites");
         });
         ui.separator();
 
@@ -2873,6 +2952,58 @@ impl TallyApp {
                         }
                     }
                 });
+                ui.add_space(8.0);
+                ui.label(RichText::new("Encrypted Sealed Backups (.tcbak — Gzip + AES-256-GCM)").strong());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Passphrase:");
+                    ui.add(egui::TextEdit::singleline(&mut self.backup_passphrase).password(true).desired_width(150.0));
+                    if ui.button("🔐 Seal & Backup DB").clicked() {
+                        self.persist();
+                        match create_encrypted_backup(&db_path, &PathBuf::from(&self.export_dir), &self.backup_passphrase) {
+                            Ok(p) => self.set_status(format!("Sealed encrypted backup to {}", p.display()), false),
+                            Err(e) => self.set_status(e, true),
+                        }
+                    }
+                    if ui.button("🔓 Restore Encrypted Backup...").clicked() {
+                        if let Some(file) = rfd::FileDialog::new().add_filter("TCraft Sealed Backup", &["tcbak"]).pick_file() {
+                            match restore_encrypted_backup(&file, &self.backup_passphrase, &db_path) {
+                                Ok(()) => {
+                                    self.ws = crate::sample_data::load_workspace();
+                                    self.set_status("Decrypted and restored SQLite database from .tcbak", false);
+                                }
+                                Err(e) => self.set_status(e, true),
+                            }
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(RichText::new("Axum JSON API & Async Bank Webhooks + Chunked DB Migration").strong());
+                ui.horizontal_wrapped(|ui| {
+                    if self.api_server_url.is_empty() {
+                        let port = self.active_company().portals.webhook_port;
+                        let secret = self.active_company().portals.webhook_secret.clone();
+                        if ui.button(format!("🌐 Start JSON API & Webhook Server (:{})", port)).clicked() {
+                            self.persist();
+                            match spawn_api_server_thread(db_path.clone(), port, secret) {
+                                Ok(url) => {
+                                    self.api_server_url = url.clone();
+                                    self.set_status(format!("Axum JSON API & Bank Webhook server running at {}", url), false);
+                                }
+                                Err(e) => self.set_status(e, true),
+                            }
+                        }
+                    } else {
+                        ui.colored_label(Color32::from_rgb(21, 128, 61), format!("● API & Webhooks Live: {}", self.api_server_url));
+                    }
+                    if let Ok(mig) = get_migration_state(&db_path, "vouchers_v2_schema") {
+                        if ui.button(format!("⚙ Migration Step ({}/{} — {})", mig.processed_rows, mig.total_rows, mig.status)).clicked() {
+                            match run_chunked_migration_step(&db_path, "vouchers_v2_schema", 1000) {
+                                Ok(st) => self.set_status(format!("Migration {}: {}/{} rows (last_rowid={})", st.status, st.processed_rows, st.total_rows, st.last_migrated_rowid), false),
+                                Err(e) => self.set_status(e, true),
+                            }
+                        }
+                    }
+                });
             }
             1 => {
                 let comp = self.active_company_mut();
@@ -2916,6 +3047,214 @@ impl TallyApp {
                     self.set_status("F12 Security settings saved", false);
                 }
             }
+            5 => {
+                ui.label(RichText::new("GST Websites, e-Invoice, e-Way Bill & IMS Portal Setup").strong().size(14.0));
+                egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+                    let mut open_url: Option<String> = None;
+                    {
+                        let p = &mut self.active_company_mut().portals;
+                        egui::Grid::new("gst_portal_grid").num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
+                            ui.label("GST Portal Website:");
+                            ui.add(egui::TextEdit::singleline(&mut p.gst_portal_url).desired_width(320.0));
+                            if ui.button("🔗 Open").clicked() && !p.gst_portal_url.trim().is_empty() {
+                                open_url = Some(p.gst_portal_url.clone());
+                            }
+                            ui.end_row();
+
+                            ui.label("e-Invoice (IRP) Website:");
+                            ui.add(egui::TextEdit::singleline(&mut p.einvoice_portal_url).desired_width(320.0));
+                            if ui.button("🔗 Open").clicked() && !p.einvoice_portal_url.trim().is_empty() {
+                                open_url = Some(p.einvoice_portal_url.clone());
+                            }
+                            ui.end_row();
+
+                            ui.label("e-Way Bill Website:");
+                            ui.add(egui::TextEdit::singleline(&mut p.ewaybill_portal_url).desired_width(320.0));
+                            if ui.button("🔗 Open").clicked() && !p.ewaybill_portal_url.trim().is_empty() {
+                                open_url = Some(p.ewaybill_portal_url.clone());
+                            }
+                            ui.end_row();
+
+                            ui.label("GST IMS Sync API URL:");
+                            ui.add(egui::TextEdit::singleline(&mut p.gst_ims_api_url).desired_width(320.0));
+                            ui.label(RichText::new("Used by IMS Queue").small().color(Color32::from_rgb(100, 116, 139)));
+                            ui.end_row();
+
+                            ui.label("GST Portal Username:");
+                            ui.add(egui::TextEdit::singleline(&mut p.gst_portal_username).desired_width(320.0));
+                            ui.label("");
+                            ui.end_row();
+
+                            ui.label("GSP / API Client ID:");
+                            ui.add(egui::TextEdit::singleline(&mut p.gst_gsp_client_id).desired_width(320.0));
+                            ui.label("");
+                            ui.end_row();
+
+                            ui.label("GSP / API Client Secret:");
+                            ui.add(egui::TextEdit::singleline(&mut p.gst_gsp_client_secret).password(true).desired_width(320.0));
+                            ui.label("");
+                            ui.end_row();
+                        });
+                        ui.checkbox(&mut p.gst_auto_sync_ims, "Auto-sync Sales Invoices to GST IMS Queue");
+                    }
+                    if let Some(u) = open_url {
+                        ctx.open_url(egui::OpenUrl::new_tab(u));
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("💾 Save GST Website Settings").clicked() {
+                            let p = self.active_company().portals.clone();
+                            let urls = [
+                                ("GST Portal", p.gst_portal_url.as_str()),
+                                ("e-Invoice Portal", p.einvoice_portal_url.as_str()),
+                                ("e-Way Bill Portal", p.ewaybill_portal_url.as_str()),
+                                ("GST IMS API", p.gst_ims_api_url.as_str()),
+                            ];
+                            let mut err = None;
+                            for (label, u) in urls {
+                                if let Err(e) = validate_portal_url(u) {
+                                    err = Some(format!("{}: {}", label, e));
+                                    break;
+                                }
+                            }
+                            if let Some(e) = err {
+                                self.set_status(e, true);
+                            } else {
+                                self.persist();
+                                self.set_status("GST Website & IMS API settings saved", false);
+                            }
+                        }
+                        if ui.button("🔄 Sync Pending IMS Queue Now").clicked() {
+                            let api_url = self.active_company().portals.gst_ims_api_url.clone();
+                            if let Err(e) = validate_portal_url(&api_url) {
+                                self.set_status(format!("Invalid GST IMS API URL: {}", e), true);
+                            } else if api_url.trim().is_empty() {
+                                self.set_status("Please enter a GST IMS Sync API URL first", true);
+                            } else {
+                                self.ims_sync_rx = Some(spawn_ims_sync_thread(sqlite_db_path(), api_url.clone(), 2));
+                                self.set_status(format!("Syncing GST IMS queue to {}...", api_url), false);
+                            }
+                        }
+                        if ui.button("↺ Reset Official GST URLs").clicked() {
+                            let def = PortalSettings::default();
+                            let p = &mut self.active_company_mut().portals;
+                            p.gst_portal_url = def.gst_portal_url;
+                            p.einvoice_portal_url = def.einvoice_portal_url;
+                            p.ewaybill_portal_url = def.ewaybill_portal_url;
+                            p.gst_ims_api_url = def.gst_ims_api_url;
+                            self.persist();
+                            self.set_status("Reset GST portal URLs to official defaults", false);
+                        }
+                    });
+                });
+
+                ui.add_space(10.0);
+                ui.label(RichText::new("Banking Websites, Open Banking API & PrimeBanking Webhooks").strong().size(14.0));
+                egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+                    let mut open_bank_url: Option<String> = None;
+                    let mut port_str = self.active_company().portals.webhook_port.to_string();
+                    {
+                        let p = &mut self.active_company_mut().portals;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Quick Bank Presets:");
+                            for (label, url) in [
+                                ("HDFC", "https://netbanking.hdfcbank.com"),
+                                ("ICICI", "https://infinity.icicibank.com"),
+                                ("SBI", "https://retail.onlinesbi.sbi"),
+                                ("Axis", "https://omni.axisbank.co.in"),
+                                ("Kotak", "https://netbanking.kotak.com"),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    p.bank_portal_url = url.to_string();
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        egui::Grid::new("bank_portal_grid").num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
+                            ui.label("Corporate / NetBanking Website:");
+                            ui.add(egui::TextEdit::singleline(&mut p.bank_portal_url).desired_width(320.0));
+                            if ui.button("🔗 Open").clicked() && !p.bank_portal_url.trim().is_empty() {
+                                open_bank_url = Some(p.bank_portal_url.clone());
+                            }
+                            ui.end_row();
+
+                            ui.label("Open Banking / Bank API Endpoint:");
+                            ui.add(egui::TextEdit::singleline(&mut p.bank_api_endpoint).desired_width(320.0));
+                            ui.label(RichText::new("Optional").small().color(Color32::from_rgb(100, 116, 139)));
+                            ui.end_row();
+
+                            ui.label("Webhook Callback URL:");
+                            ui.add(egui::TextEdit::singleline(&mut p.webhook_callback_url).desired_width(320.0));
+                            ui.label(RichText::new("POST /api/v1/webhooks/bank").small().color(Color32::from_rgb(100, 116, 139)));
+                            ui.end_row();
+
+                            ui.label("Webhook Listener Port:");
+                            ui.add(egui::TextEdit::singleline(&mut port_str).desired_width(100.0));
+                            ui.label("");
+                            ui.end_row();
+
+                            ui.label("Webhook HMAC Secret:");
+                            ui.add(egui::TextEdit::singleline(&mut p.webhook_secret).password(true).desired_width(320.0));
+                            ui.label("");
+                            ui.end_row();
+                        });
+                        if let Ok(parsed_port) = port_str.trim().parse::<u16>() {
+                            if parsed_port > 0 {
+                                p.webhook_port = parsed_port;
+                            }
+                        }
+                        ui.checkbox(&mut p.bank_auto_reconcile_webhooks, "Auto-reconcile matching vouchers on incoming Bank Webhook");
+                    }
+                    if let Some(u) = open_bank_url {
+                        ctx.open_url(egui::OpenUrl::new_tab(u));
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("💾 Save Banking Website Settings").clicked() {
+                            let p = self.active_company().portals.clone();
+                            let urls = [
+                                ("Bank Portal", p.bank_portal_url.as_str()),
+                                ("Bank API Endpoint", p.bank_api_endpoint.as_str()),
+                                ("Webhook Callback URL", p.webhook_callback_url.as_str()),
+                            ];
+                            let mut err = None;
+                            for (label, u) in urls {
+                                if let Err(e) = validate_portal_url(u) {
+                                    err = Some(format!("{}: {}", label, e));
+                                    break;
+                                }
+                            }
+                            if let Some(e) = err {
+                                self.set_status(e, true);
+                            } else {
+                                self.persist();
+                                self.set_status("Banking Website & Webhook settings saved", false);
+                            }
+                        }
+                        if self.api_server_url.is_empty() {
+                            let port = self.active_company().portals.webhook_port;
+                            let secret = self.active_company().portals.webhook_secret.clone();
+                            if ui.button(format!("🌐 Start Webhook & JSON API Server (:{})", port)).clicked() {
+                                self.persist();
+                                match spawn_api_server_thread(sqlite_db_path(), port, secret) {
+                                    Ok(url) => {
+                                        self.api_server_url = url.clone();
+                                        self.set_status(format!("PrimeBanking Webhook & JSON API running at {}", url), false);
+                                    }
+                                    Err(e) => self.set_status(e, true),
+                                }
+                            }
+                        } else {
+                            ui.colored_label(Color32::from_rgb(21, 128, 61), format!("● Live: {}/api/v1/webhooks/bank", self.api_server_url));
+                        }
+                        if ui.button("🧪 Verify Webhook HMAC Signature").clicked() {
+                            let secret = self.active_company().portals.webhook_secret.clone();
+                            let sample_sig = compute_webhook_signature(&secret, "evt_test_001");
+                            self.set_status(format!("Webhook HMAC-SHA256 ready (sample sig: {}...)", &sample_sig[..16.min(sample_sig.len())]), false);
+                        }
+                    });
+                });
+            }
             _ => {
                 // Bank Accounts & UPI Settings
                 ui.label(RichText::new("Add New Bank Account (with UPI ID for Invoice QR Codes)").strong());
@@ -2949,6 +3288,11 @@ impl TallyApp {
                         ui.label("UPI Merchant Name:");
                         ui.text_edit_singleline(&mut self.bank_merchant);
                         ui.end_row();
+                        ui.label("NetBanking Website URL:");
+                        ui.text_edit_singleline(&mut self.bank_portal_url);
+                        ui.label("");
+                        ui.label("");
+                        ui.end_row();
                     });
                     if ui.button("+ Add Bank Account to Company").clicked() {
                         if self.bank_name.trim().is_empty() || self.bank_acc_no.trim().is_empty() {
@@ -2972,6 +3316,7 @@ impl TallyApp {
                                 is_default: is_first,
                                 cheque_printing_enabled: true,
                                 opening_balance: self.bank_opening.parse().unwrap_or(0.0),
+                                portal_url: self.bank_portal_url.trim().into(),
                             };
                             let bid = b.id.clone();
                             self.active_company_mut().bank_accounts.push(b);
@@ -2981,6 +3326,7 @@ impl TallyApp {
                             self.bank_acc_no.clear();
                             self.bank_ifsc.clear();
                             self.bank_upi.clear();
+                            self.bank_portal_url.clear();
                             self.set_status("Bank Account & UPI ID added to Company Settings", false);
                         }
                     }
@@ -2998,7 +3344,13 @@ impl TallyApp {
                                 ui.label(RichText::new(format!("{} — {} ({})", b.bank_name, b.account_number, b.account_type.label())).strong());
                                 ui.label(format!("IFSC: {} | Branch: {} | Holder: {}", b.ifsc_code, b.branch, b.account_holder));
                                 ui.label(RichText::new(format!("UPI ID: {}", if b.upi_id.is_empty() { "Not Set" } else { &b.upi_id })).color(Color32::from_rgb(14, 92, 148)));
+                                if !b.portal_url.trim().is_empty() {
+                                    ui.label(RichText::new(format!("Website: {}", b.portal_url)).small().color(Color32::from_rgb(71, 85, 105)));
+                                }
                                 ui.horizontal(|ui| {
+                                    if !b.portal_url.trim().is_empty() && ui.button("🔗 Open NetBanking").clicked() {
+                                        ctx.open_url(egui::OpenUrl::new_tab(&b.portal_url));
+                                    }
                                     if b.is_default {
                                         ui.colored_label(Color32::from_rgb(21, 128, 61), "✔ Default for Invoices");
                                     } else if ui.button("Set Default").clicked() {
@@ -4214,6 +4566,32 @@ impl TallyApp {
                         if ui.button(label).clicked() {
                             self.show_goto = false;
                             self.navigate(scr);
+                        }
+                    }
+                }
+                if !q.is_empty() {
+                    let comp = self.active_company().clone();
+                    let hits = SmartFindIndex::build(&comp).search(&q, 6);
+                    if !hits.is_empty() {
+                        ui.separator();
+                        ui.label(RichText::new("SmartFind Results (Ledgers, Vouchers, Items, Employees)").small().strong());
+                        for hit in hits {
+                            if ui.button(format!("[{}] {} — {}", hit.kind.label(), hit.title, hit.subtitle)).clicked() {
+                                self.show_goto = false;
+                                match hit.kind {
+                                    SearchEntityKind::Ledger => {
+                                        self.stmt_ledger_id = hit.id;
+                                        self.navigate(Screen::LedgerStatement);
+                                    }
+                                    SearchEntityKind::Voucher => {
+                                        self.preview_voucher_id = Some(hit.id);
+                                        self.navigate(Screen::InvoicePreview);
+                                    }
+                                    SearchEntityKind::StockItem | SearchEntityKind::Employee => {
+                                        self.navigate(Screen::Masters);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
