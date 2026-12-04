@@ -1,4 +1,4 @@
-use crate::accounting::{compute_financials, compute_ledger_statement, ledger_closing_balance};
+use crate::accounting::{compute_financials, compute_ledger_statement, compute_ratio_analysis, ledger_closing_balance};
 use crate::api_server::{compute_webhook_signature, spawn_api_server_thread};
 use crate::audit::{
     export_audit_working_papers_pdf, run_indian_audit, AuditCheckStatus, AuditPeriodKind,
@@ -2379,90 +2379,106 @@ impl TallyApp {
         let comp = self.active_company();
         let comp_name = comp.name.clone();
         let fin = compute_financials(comp, self.include_post_dated);
-        ui.heading("Ratio Analysis");
+        let r = compute_ratio_analysis(&fin);
+        ui.heading("Ratio Analysis (ICAI / Ind AS Comprehensive)");
         ui.separator();
-        let working_capital = fin.current_assets - fin.current_liabilities;
-        let current_ratio = if fin.current_liabilities > 0.0 {
-            fin.current_assets / fin.current_liabilities
-        } else {
-            0.0
-        };
-        let quick_assets = (fin.current_assets - fin.closing_stock_value).max(0.0);
-        let quick_ratio = if fin.current_liabilities > 0.0 {
-            quick_assets / fin.current_liabilities
-        } else {
-            0.0
-        };
-        let debt_equity = if fin.capital_total > 0.0 {
-            fin.total_debt / fin.capital_total
-        } else {
-            0.0
-        };
-        let gp_pct = if fin.sales_total > 0.0 {
-            (fin.gross_profit / fin.sales_total) * 100.0
-        } else {
-            0.0
-        };
-        let np_pct = if fin.sales_total > 0.0 {
-            (fin.net_profit / fin.sales_total) * 100.0
-        } else {
-            0.0
-        };
-        let roi_pct = if fin.capital_total > 0.0 {
-            (fin.net_profit / fin.capital_total) * 100.0
-        } else {
-            0.0
-        };
-        let wc_turnover = if working_capital > 0.0 && fin.sales_total > 0.0 {
-            fin.sales_total / working_capital
-        } else {
-            0.0
-        };
 
         ui.columns(2, |cols| {
             egui::Frame::group(cols[0].style()).fill(Color32::WHITE).inner_margin(12.0).show(&mut cols[0], |ui| {
                 ui.label(RichText::new("PRINCIPAL GROUPS").strong().color(Color32::from_rgb(14, 92, 148)));
                 ui.separator();
-                ui.label(format!("Working Capital: ₹ {:.2}", working_capital));
+                ui.label(format!("Working Capital: ₹ {:.2}", r.working_capital));
                 ui.label(format!("Cash-in-Hand & Bank Balances: ₹ {:.2}", fin.cash_and_bank));
                 ui.label(format!("Sundry Debtors (Receivables): ₹ {:.2}", fin.debtors_total));
                 ui.label(format!("Sundry Creditors (Payables): ₹ {:.2}", fin.creditors_total));
+                ui.label(format!("Closing Stock (Inventory): ₹ {:.2}", fin.closing_stock_value));
                 ui.label(format!("Sales Accounts (Turnover): ₹ {:.2}", fin.sales_total));
                 ui.label(format!("Purchase Accounts: ₹ {:.2}", fin.purchase_total));
+                ui.label(format!("Cost of Goods Sold (COGS): ₹ {:.2}", r.cogs));
+                ui.label(format!("Fixed Assets: ₹ {:.2}", r.fixed_assets));
+                ui.label(format!("Capital / Equity: ₹ {:.2}", fin.capital_total));
+                ui.label(format!("Total Debt (Borrowings): ₹ {:.2}", fin.total_debt));
+                ui.label(format!("Capital Employed: ₹ {:.2}", r.capital_employed));
                 ui.label(format!("Total Assets: ₹ {:.2}", fin.total_assets));
                 ui.label(format!("Total Liabilities: ₹ {:.2}", fin.total_liabilities));
             });
 
-            egui::Frame::group(cols[1].style()).fill(Color32::WHITE).inner_margin(12.0).show(&mut cols[1], |ui| {
-                ui.label(RichText::new("PRINCIPAL RATIOS").strong().color(Color32::from_rgb(14, 92, 148)));
-                ui.separator();
-                ui.label(format!("Current Ratio: {:.2} : 1  (Benchmark 2.00 : 1)", current_ratio));
-                ui.label(format!("Quick / Acid-Test Ratio: {:.2} : 1  (Benchmark 1.00 : 1)", quick_ratio));
-                ui.label(format!("Debt-to-Equity Ratio: {:.2} : 1", debt_equity));
-                ui.label(format!("Gross Profit %: {:.2}%", gp_pct));
-                ui.label(format!("Nett Profit %: {:.2}%", np_pct));
-                ui.label(format!("Return on Investment (ROI) %: {:.2}%", roi_pct));
-                ui.label(format!("Working Capital Turnover: {:.2} times", wc_turnover));
+            cols[1].vertical(|ui| {
+                egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+                    ui.label(RichText::new("LIQUIDITY RATIOS").strong().color(Color32::from_rgb(14, 92, 148)));
+                    ui.separator();
+                    ui.label(format!("Current Ratio: {:.2} : 1  (Benchmark 2.00 : 1)", r.current_ratio));
+                    ui.label(format!("Quick / Acid-Test Ratio: {:.2} : 1  (Benchmark 1.00 : 1)", r.quick_ratio));
+                    ui.label(format!("Cash / Absolute Liquidity Ratio: {:.2} : 1  (Benchmark 0.50 : 1)", r.cash_ratio));
+                    ui.label(format!("Net Working Capital to Total Assets: {:.2}%", r.net_working_capital_pct));
+                });
+                ui.add_space(6.0);
+                egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+                    ui.label(RichText::new("SOLVENCY & LEVERAGE RATIOS").strong().color(Color32::from_rgb(14, 92, 148)));
+                    ui.separator();
+                    ui.label(format!("Debt-to-Equity Ratio: {:.2} : 1  (Benchmark <= 2.00 : 1)", r.debt_to_equity));
+                    ui.label(format!("Debt-to-Assets Ratio: {:.2} : 1", r.debt_to_assets));
+                    ui.label(format!("Proprietary / Equity Ratio: {:.2}%", r.proprietary_ratio_pct));
+                    ui.label(format!("Debtors / Creditors Ratio: {:.2} : 1", r.debtors_to_creditors));
+                });
             });
         });
+
+        ui.add_space(8.0);
+        ui.columns(2, |cols| {
+            egui::Frame::group(cols[0].style()).fill(Color32::WHITE).inner_margin(12.0).show(&mut cols[0], |ui| {
+                ui.label(RichText::new("PROFITABILITY RATIOS").strong().color(Color32::from_rgb(14, 92, 148)));
+                ui.separator();
+                ui.label(format!("Gross Profit %: {:.2}%", r.gross_profit_pct));
+                ui.label(format!("Operating Profit % (EBIT Margin): {:.2}%", r.operating_profit_pct));
+                ui.label(format!("Net Profit %: {:.2}%", r.net_profit_pct));
+                ui.label(format!("Operating Cost Ratio %: {:.2}%", r.operating_cost_pct));
+                ui.label(format!("Return on Investment (ROI / ROE) %: {:.2}%", r.roi_pct));
+                ui.label(format!("Return on Assets (ROA) %: {:.2}%", r.roa_pct));
+                ui.label(format!("Return on Capital Employed (ROCE) %: {:.2}%", r.roce_pct));
+            });
+
+            egui::Frame::group(cols[1].style()).fill(Color32::WHITE).inner_margin(12.0).show(&mut cols[1], |ui| {
+                ui.label(RichText::new("EFFICIENCY, TURNOVER & WORKING CAPITAL CYCLE").strong().color(Color32::from_rgb(14, 92, 148)));
+                ui.separator();
+                ui.label(format!("Working Capital Turnover: {:.2} times", r.working_capital_turnover));
+                ui.label(format!("Inventory / Stock Turnover: {:.2} times  ({:.1} days)", r.inventory_turnover, r.inventory_days));
+                ui.label(format!("Debtors Turnover (Receivables): {:.2} times  ({:.1} days)", r.debtors_turnover, r.receivable_days));
+                ui.label(format!("Creditors Turnover (Payables): {:.2} times  ({:.1} days)", r.creditors_turnover, r.payable_days));
+                ui.label(RichText::new(format!("Cash Conversion Cycle: {:.1} days", r.cash_conversion_cycle_days)).strong());
+                ui.label(format!("Fixed Assets Turnover: {:.2} times", r.fixed_assets_turnover));
+                ui.label(format!("Total Assets Turnover: {:.2} times", r.total_assets_turnover));
+            });
+        });
+
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if ui.button("🏢 View Group Company Consolidation").clicked() {
                 self.navigate(Screen::GroupCompany);
             }
+            if ui.button("📊 View Visual Analytics Charts").clicked() {
+                self.navigate(Screen::AnalyticsCharts);
+            }
             if ui.button("📥 Export Ratios Summary (JSON)").clicked() {
                 let summary = serde_json::json!({
                     "company": comp_name,
-                    "working_capital": working_capital,
-                    "current_ratio": current_ratio,
-                    "quick_ratio": quick_ratio,
-                    "debt_to_equity": debt_equity,
-                    "gross_profit_pct": gp_pct,
-                    "net_profit_pct": np_pct,
-                    "roi_pct": roi_pct,
-                    "wc_turnover": wc_turnover,
-                    "debtors": fin.debtors_total,
-                    "creditors": fin.creditors_total,
+                    "principal_groups": {
+                        "working_capital": r.working_capital,
+                        "cash_and_bank": fin.cash_and_bank,
+                        "debtors": fin.debtors_total,
+                        "creditors": fin.creditors_total,
+                        "closing_stock": fin.closing_stock_value,
+                        "sales": fin.sales_total,
+                        "purchases": fin.purchase_total,
+                        "cogs": r.cogs,
+                        "fixed_assets": r.fixed_assets,
+                        "capital": fin.capital_total,
+                        "total_debt": fin.total_debt,
+                        "capital_employed": r.capital_employed,
+                        "total_assets": fin.total_assets,
+                        "total_liabilities": fin.total_liabilities,
+                    },
+                    "ratios": r,
                 });
                 match export_report_as_json(&summary, "TCraft_Ratio_Analysis", &PathBuf::from(&self.export_dir)) {
                     Ok(p) => self.set_status(format!("Exported JSON to {}", p.display()), false),

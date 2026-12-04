@@ -199,37 +199,16 @@ pub fn compute_stock_chart_bars(fin: &FinancialSummary) -> Vec<ChartBar> {
 
 /// TCraft Key Financial Ratios
 pub fn compute_ratio_bars(fin: &FinancialSummary) -> Vec<ChartBar> {
-    let current_ratio = if fin.current_liabilities > 0.0 {
-        round2(fin.current_assets / fin.current_liabilities)
-    } else {
-        0.0
-    };
-    let quick_ratio = if fin.current_liabilities > 0.0 {
-        round2((fin.current_assets - fin.closing_stock_value).max(0.0) / fin.current_liabilities)
-    } else {
-        0.0
-    };
-    let debt_equity = if fin.capital_total > 0.0 {
-        round2(fin.total_debt / fin.capital_total)
-    } else {
-        0.0
-    };
-    let gp_pct = if fin.sales_total > 0.0 {
-        round2((fin.gross_profit / fin.sales_total) * 100.0)
-    } else {
-        0.0
-    };
-    let np_pct = if fin.sales_total > 0.0 {
-        round2((fin.net_profit / fin.sales_total) * 100.0)
-    } else {
-        0.0
-    };
+    let r = crate::accounting::compute_ratio_analysis(fin);
     vec![
-        ChartBar { label: "Current Ratio".into(), value: current_ratio, color: Color32::from_rgb(14, 116, 144) },
-        ChartBar { label: "Quick Ratio".into(), value: quick_ratio, color: Color32::from_rgb(37, 99, 235) },
-        ChartBar { label: "Debt/Equity".into(), value: debt_equity, color: Color32::from_rgb(217, 119, 6) },
-        ChartBar { label: "GP %".into(), value: gp_pct, color: Color32::from_rgb(22, 163, 74) },
-        ChartBar { label: "NP %".into(), value: np_pct, color: Color32::from_rgb(21, 128, 61) },
+        ChartBar { label: "Current Ratio".into(), value: r.current_ratio, color: Color32::from_rgb(14, 116, 144) },
+        ChartBar { label: "Quick Ratio".into(), value: r.quick_ratio, color: Color32::from_rgb(37, 99, 235) },
+        ChartBar { label: "Cash Ratio".into(), value: r.cash_ratio, color: Color32::from_rgb(59, 130, 246) },
+        ChartBar { label: "Debt/Equity".into(), value: r.debt_to_equity, color: Color32::from_rgb(217, 119, 6) },
+        ChartBar { label: "GP %".into(), value: r.gross_profit_pct, color: Color32::from_rgb(22, 163, 74) },
+        ChartBar { label: "NP %".into(), value: r.net_profit_pct, color: Color32::from_rgb(21, 128, 61) },
+        ChartBar { label: "ROCE %".into(), value: r.roce_pct, color: Color32::from_rgb(124, 58, 237) },
+        ChartBar { label: "Stock Turn".into(), value: r.inventory_turnover, color: Color32::from_rgb(180, 83, 9) },
     ]
 }
 

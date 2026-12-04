@@ -2,6 +2,7 @@ use crate::gst::round2;
 use crate::models::{Company, DrCr, GroupNature, Ledger, VoucherType};
 use dashmap::DashMap;
 use rayon::prelude::*;
+use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
 #[allow(dead_code)]
@@ -551,5 +552,153 @@ impl LedgerBalanceCache {
     #[allow(dead_code)]
     pub fn get(&self, ledger_id: &str) -> Option<(f64, DrCr)> {
         self.balances.get(ledger_id).map(|v| *v.value())
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RatioAnalysisSummary {
+    // Principal Groups
+    pub working_capital: f64,
+    pub cogs: f64,
+    pub fixed_assets: f64,
+    pub capital_employed: f64,
+    // Liquidity Ratios
+    pub current_ratio: f64,
+    pub quick_ratio: f64,
+    pub cash_ratio: f64,
+    pub net_working_capital_pct: f64,
+    // Solvency & Leverage Ratios
+    pub debt_to_equity: f64,
+    pub debt_to_assets: f64,
+    pub proprietary_ratio_pct: f64,
+    pub debtors_to_creditors: f64,
+    // Profitability Ratios
+    pub gross_profit_pct: f64,
+    pub net_profit_pct: f64,
+    pub operating_profit_pct: f64,
+    pub operating_cost_pct: f64,
+    pub roi_pct: f64,
+    pub roa_pct: f64,
+    pub roce_pct: f64,
+    // Efficiency / Turnover Ratios
+    pub working_capital_turnover: f64,
+    pub inventory_turnover: f64,
+    pub inventory_days: f64,
+    pub debtors_turnover: f64,
+    pub receivable_days: f64,
+    pub creditors_turnover: f64,
+    pub payable_days: f64,
+    pub cash_conversion_cycle_days: f64,
+    pub fixed_assets_turnover: f64,
+    pub total_assets_turnover: f64,
+}
+
+fn safe_div(num: f64, den: f64) -> f64 {
+    if den.abs() > 1e-9 {
+        round2(num / den)
+    } else {
+        0.0
+    }
+}
+
+pub fn compute_ratio_analysis(fin: &FinancialSummary) -> RatioAnalysisSummary {
+    let working_capital = round2(fin.current_assets - fin.current_liabilities);
+    let quick_assets = (fin.current_assets - fin.closing_stock_value).max(0.0);
+    let fixed_assets = round2((fin.total_assets - fin.current_assets).max(0.0));
+    let cogs = round2((fin.opening_stock_value + fin.purchase_total + fin.direct_expense - fin.closing_stock_value).max(0.0));
+    let capital_employed = round2(fin.capital_total + fin.total_debt);
+    let avg_stock = if fin.opening_stock_value > 0.0 {
+        (fin.opening_stock_value + fin.closing_stock_value) / 2.0
+    } else {
+        fin.closing_stock_value
+    };
+    let operating_profit = fin.gross_profit + fin.indirect_income - fin.indirect_expense;
+    let operating_cost = cogs + fin.indirect_expense;
+
+    let current_ratio = safe_div(fin.current_assets, fin.current_liabilities);
+    let quick_ratio = safe_div(quick_assets, fin.current_liabilities);
+    let cash_ratio = safe_div(fin.cash_and_bank, fin.current_liabilities);
+    let net_working_capital_pct = safe_div(working_capital * 100.0, fin.total_assets);
+
+    let debt_to_equity = safe_div(fin.total_debt, fin.capital_total);
+    let debt_to_assets = safe_div(fin.total_debt, fin.total_assets);
+    let proprietary_ratio_pct = safe_div(fin.capital_total * 100.0, fin.total_assets);
+    let debtors_to_creditors = safe_div(fin.debtors_total, fin.creditors_total);
+
+    let gross_profit_pct = safe_div(fin.gross_profit * 100.0, fin.sales_total);
+    let net_profit_pct = safe_div(fin.net_profit * 100.0, fin.sales_total);
+    let operating_profit_pct = safe_div(operating_profit * 100.0, fin.sales_total);
+    let operating_cost_pct = safe_div(operating_cost * 100.0, fin.sales_total);
+    let roi_pct = safe_div(fin.net_profit * 100.0, fin.capital_total);
+    let roa_pct = safe_div(fin.net_profit * 100.0, fin.total_assets);
+    let roce_pct = safe_div(fin.net_profit * 100.0, capital_employed);
+
+    let working_capital_turnover = if working_capital > 0.0 {
+        safe_div(fin.sales_total, working_capital)
+    } else {
+        0.0
+    };
+    let inventory_turnover = safe_div(cogs, avg_stock);
+    let inventory_days = safe_div(365.0, inventory_turnover);
+    let debtors_turnover = safe_div(fin.sales_total, fin.debtors_total);
+    let receivable_days = safe_div(365.0, debtors_turnover);
+    let creditors_turnover = safe_div(fin.purchase_total, fin.creditors_total);
+    let payable_days = safe_div(365.0, creditors_turnover);
+    let cash_conversion_cycle_days = round2(inventory_days + receivable_days - payable_days);
+    let fixed_assets_turnover = safe_div(fin.sales_total, fixed_assets);
+    let total_assets_turnover = safe_div(fin.sales_total, fin.total_assets);
+
+    RatioAnalysisSummary {
+        working_capital,
+        cogs,
+        fixed_assets,
+        capital_employed,
+        current_ratio,
+        quick_ratio,
+        cash_ratio,
+        net_working_capital_pct,
+        debt_to_equity,
+        debt_to_assets,
+        proprietary_ratio_pct,
+        debtors_to_creditors,
+        gross_profit_pct,
+        net_profit_pct,
+        operating_profit_pct,
+        operating_cost_pct,
+        roi_pct,
+        roa_pct,
+        roce_pct,
+        working_capital_turnover,
+        inventory_turnover,
+        inventory_days,
+        debtors_turnover,
+        receivable_days,
+        creditors_turnover,
+        payable_days,
+        cash_conversion_cycle_days,
+        fixed_assets_turnover,
+        total_assets_turnover,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sample_data::create_default_workspace;
+
+    #[test]
+    fn test_ratio_analysis_completeness_and_invariants() {
+        let ws = create_default_workspace();
+        let fin = compute_financials(&ws.companies[0], false);
+        let r = compute_ratio_analysis(&fin);
+
+        assert!((r.working_capital - round2(fin.current_assets - fin.current_liabilities)).abs() < 0.02);
+        assert!(r.current_ratio >= r.quick_ratio);
+        assert!(r.quick_ratio >= r.cash_ratio || fin.current_liabilities == 0.0);
+        if fin.sales_total > 0.0 {
+            assert!((r.gross_profit_pct - round2((fin.gross_profit / fin.sales_total) * 100.0)).abs() < 0.02);
+            assert!((r.net_profit_pct - round2((fin.net_profit / fin.sales_total) * 100.0)).abs() < 0.02);
+        }
+        assert!((r.cash_conversion_cycle_days - round2(r.inventory_days + r.receivable_days - r.payable_days)).abs() < 0.02);
     }
 }
