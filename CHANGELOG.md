@@ -2,6 +2,19 @@
 
 All notable changes to **TCraft** are documented in this file.
 
+## [0.0.4-alpha] - 2026-12-05
+
+### Added
+- **Theme & Rearrangeable Layout Engine (`theme_engine.rs`)**: Added 5 built-in themes (**TCraft Classic**, **Frappe Books**, **TCraft-Z**, **TCraft-Q**, **TCraft-O**) with **Light & Dark** variants for every theme, rearrangeable panels (Top/Bottom Menu Bar, Left/Right/Top/Hidden Shortcuts Bar, Bottom/Top/Hidden Status Bar), reorderable Gateway sections & KPI tiles, swapped menu columns, color pickers, corner radius & font scale sliders, persisted in SQLite (`workspace_meta.theme_json`).
+- **Comprehensive Ratio Analysis (`accounting.rs`, `ui.rs`, `charts.rs`)**: Expanded to 25 financial ratios across Liquidity, Solvency & Leverage, Profitability, and Efficiency/Turnover & Working Capital Cycle (`Cash Ratio`, `Operating Profit %`, `ROA %`, `ROCE %`, `Stock/Debtors/Creditors Turnover` & days, `Cash Conversion Cycle`, `Fixed/Total Assets Turnover`).
+- **Graceful Stop Axum Webhook Server (`api_server.rs`, `ui.rs`)**: Added `ApiServerHandle::stop()` with `tokio::sync::oneshot` graceful shutdown and `⏹ Stop Webhook API` buttons in the Top Bar and Company Settings.
+
+### Changed
+- **TCraft XML Import & Export (`xml_exchange.rs`, `ui.rs`)**: Migrated ledger XML import/export from legacy Tally XML tags to native `<TCRAFT_ENVELOPE><TCRAFTREQUEST><TCRAFTMESSAGE><LEDGER>` format (`TCraft_Ledgers.xml`).
+- **Verification Suite**: Expanded automated unit tests to **28 passing tests** with zero compiler warnings.
+
+---
+
 ## [0.0.3-alpha] - 2026-12-04
 
 ### Added

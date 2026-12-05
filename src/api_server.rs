@@ -245,12 +245,31 @@ pub fn spawn_bank_webhook_worker(
     })
 }
 
+/// Handle to a running Axum JSON API & PrimeBanking Webhook server thread.
+pub struct ApiServerHandle {
+    pub url: String,
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    join_handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ApiServerHandle {
+    /// Signals graceful shutdown and waits for the Axum server thread to exit and release its port.
+    pub fn stop(mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(jh) = self.join_handle.take() {
+            let _ = jh.join();
+        }
+    }
+}
+
 /// Starts the Axum HTTP API server on `127.0.0.1:<port>` in a dedicated Tokio runtime thread.
 pub fn spawn_api_server_thread(
     db_path: PathBuf,
     port: u16,
     webhook_secret: String,
-) -> Result<String, String> {
+) -> Result<ApiServerHandle, String> {
     let ws = load_workspace_from_sqlite(&db_path)?
         .ok_or_else(|| "No workspace in SQLite database".to_string())?;
     let secret = if webhook_secret.trim().is_empty() {
@@ -258,7 +277,15 @@ pub fn spawn_api_server_thread(
     } else {
         webhook_secret
     };
-    std::thread::spawn(move || {
+    let addr = format!("127.0.0.1:{}", port);
+    let std_listener = std::net::TcpListener::bind(&addr)
+        .map_err(|e| format!("Failed to bind {}: {}", addr, e))?;
+    std_listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Failed to configure listener {}: {}", addr, e))?;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let join_handle = std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -273,13 +300,21 @@ pub fn spawn_api_server_thread(
             ));
             let _worker = spawn_bank_webhook_worker(state.clone(), rx);
             let app = build_api_router(state);
-            let addr = format!("127.0.0.1:{}", port);
-            if let Ok(listener) = tokio::net::TcpListener::bind(&addr).await {
-                let _ = axum::serve(listener, app).await;
+            if let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) {
+                let _ = axum::serve(listener, app)
+                    .with_graceful_shutdown(async move {
+                        let _ = shutdown_rx.await;
+                    })
+                    .await;
             }
         });
     });
-    Ok(format!("http://127.0.0.1:{}", port))
+
+    Ok(ApiServerHandle {
+        url: format!("http://{}", addr),
+        shutdown_tx: Some(shutdown_tx),
+        join_handle: Some(join_handle),
+    })
 }
 
 #[cfg(test)]
@@ -331,6 +366,23 @@ mod tests {
         assert!(state.processed_webhooks.read().unwrap().contains(&"evt_001".to_string()));
         assert!(state.balance_cache.get("l_hdfc").is_some());
         worker.abort();
+
+        // 3. Graceful shutdown handle stops worker thread cleanly
+        let (tx_stop, rx_stop) = tokio::sync::oneshot::channel::<()>();
+        let jh = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async move {
+                let _ = rx_stop.await;
+            });
+        });
+        let handle = ApiServerHandle {
+            url: "http://127.0.0.1:8787".into(),
+            shutdown_tx: Some(tx_stop),
+            join_handle: Some(jh),
+        };
+        assert_eq!(handle.url, "http://127.0.0.1:8787");
+        handle.stop();
+
         let _ = std::fs::remove_file(&db_path);
     }
 }

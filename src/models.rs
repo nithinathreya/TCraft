@@ -58,6 +58,8 @@ pub struct WorkspaceData {
     pub shortcuts: Vec<ShortcutBinding>,
     #[serde(default)]
     pub default_export_dir: String,
+    #[serde(default)]
+    pub theme: crate::theme_engine::ThemeConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

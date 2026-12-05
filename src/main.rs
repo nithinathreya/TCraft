@@ -16,6 +16,7 @@ mod pdf_import;
 mod sample_data;
 mod smart_find;
 mod sqlite_store;
+mod theme_engine;
 mod ui;
 mod upi;
 mod xml_exchange;

@@ -17,13 +17,13 @@ fn xml_unescape(s: &str) -> String {
         .replace("&apos;", "'")
 }
 
-/// Exports all company ledgers into standard Tally-compatible XML envelope format.
+/// Exports all company ledgers into TCraft XML envelope format.
 pub fn export_ledgers_to_xml(company: &Company) -> String {
     let mut ledgers: Vec<&Ledger> = company.ledgers.iter().collect();
     ledgers.sort_by(|a, b| a.name.cmp(&b.name));
 
     let mut out = String::from(
-        "<ENVELOPE>\n  <HEADER>\n    <TALLYREQUEST>Export Data</TALLYREQUEST>\n  </HEADER>\n  <BODY>\n    <IMPORTDATA>\n      <REQUESTDESC>\n        <REPORTNAME>All Masters</REPORTNAME>\n      </REQUESTDESC>\n      <REQUESTDATA>\n",
+        "<TCRAFT_ENVELOPE>\n  <HEADER>\n    <TCRAFTREQUEST>Export Data</TCRAFTREQUEST>\n  </HEADER>\n  <BODY>\n    <IMPORTDATA>\n      <REQUESTDESC>\n        <REPORTNAME>All Masters</REPORTNAME>\n      </REQUESTDESC>\n      <REQUESTDATA>\n",
     );
 
     for l in ledgers {
@@ -38,11 +38,11 @@ pub fn export_ledgers_to_xml(company: &Company) -> String {
         let esc_state = xml_escape(&l.state);
 
         out.push_str(&format!(
-            "        <TALLYMESSAGE>\n          <LEDGER NAME=\"{esc_name}\">\n            <NAME>{esc_name}</NAME>\n            <PARENT>{esc_group}</PARENT>\n            <OPENINGBALANCE>{signed_opening:.2}</OPENINGBALANCE>\n            <ISBILLWISEON>{billwise}</ISBILLWISEON>\n            <GSTIN>{esc_gstin}</GSTIN>\n            <STATE>{esc_state}</STATE>\n          </LEDGER>\n        </TALLYMESSAGE>\n"
+            "        <TCRAFTMESSAGE>\n          <LEDGER NAME=\"{esc_name}\">\n            <NAME>{esc_name}</NAME>\n            <PARENT>{esc_group}</PARENT>\n            <OPENINGBALANCE>{signed_opening:.2}</OPENINGBALANCE>\n            <ISBILLWISEON>{billwise}</ISBILLWISEON>\n            <GSTIN>{esc_gstin}</GSTIN>\n            <STATE>{esc_state}</STATE>\n          </LEDGER>\n        </TCRAFTMESSAGE>\n"
         ));
     }
 
-    out.push_str("      </REQUESTDATA>\n    </IMPORTDATA>\n  </BODY>\n</ENVELOPE>\n");
+    out.push_str("      </REQUESTDATA>\n    </IMPORTDATA>\n  </BODY>\n</TCRAFT_ENVELOPE>\n");
     out
 }
 
@@ -61,7 +61,7 @@ fn extract_attr_name(open_tag_line: &str) -> Option<String> {
     Some(xml_unescape(rest[..end].trim()))
 }
 
-/// Parses and imports non-duplicate ledgers from a Tally-compatible XML envelope.
+/// Parses and imports non-duplicate ledgers from a TCraft XML envelope.
 pub fn import_ledgers_from_xml(company: &mut Company, xml_content: &str) -> Result<usize, String> {
     if !xml_content.contains("<LEDGER") {
         return Err("No <LEDGER> elements found in XML content".to_string());
@@ -187,7 +187,9 @@ mod tests {
         });
 
         let xml = export_ledgers_to_xml(&comp1);
-        assert!(xml.contains("<TALLYREQUEST>Export Data</TALLYREQUEST>"));
+        assert!(xml.contains("<TCRAFT_ENVELOPE>"));
+        assert!(xml.contains("<TCRAFTREQUEST>Export Data</TCRAFTREQUEST>"));
+        assert!(xml.contains("<TCRAFTMESSAGE>"));
         assert!(xml.contains("Alpha &amp; Beta Traders"));
         assert!(xml.contains("<OPENINGBALANCE>-15000.00</OPENINGBALANCE>"));
         assert!(xml.contains("<ISBILLWISEON>Yes</ISBILLWISEON>"));

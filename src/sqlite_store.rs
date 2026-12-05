@@ -83,12 +83,14 @@ pub fn save_workspace_to_sqlite(db_path: &Path, ws: &WorkspaceData) -> Result<()
     let group_companies_json =
         serde_json::to_string(&ws.group_companies).map_err(|e| e.to_string())?;
     let shortcuts_json = serde_json::to_string(&ws.shortcuts).map_err(|e| e.to_string())?;
+    let theme_json = serde_json::to_string(&ws.theme).map_err(|e| e.to_string())?;
 
     let meta_pairs = [
         ("active_company_id", ws.active_company_id.as_str()),
         ("default_export_dir", ws.default_export_dir.as_str()),
         ("group_companies_json", group_companies_json.as_str()),
         ("shortcuts_json", shortcuts_json.as_str()),
+        ("theme_json", theme_json.as_str()),
     ];
     for (k, v) in meta_pairs {
         tx.execute(
@@ -201,6 +203,9 @@ pub fn load_workspace_from_sqlite(db_path: &Path) -> Result<Option<WorkspaceData
     let shortcuts: Vec<ShortcutBinding> = get_meta("shortcuts_json")
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(crate::models::default_shortcuts);
+    let theme: crate::theme_engine::ThemeConfig = get_meta("theme_json")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
 
     Ok(Some(WorkspaceData {
         companies,
@@ -208,6 +213,7 @@ pub fn load_workspace_from_sqlite(db_path: &Path) -> Result<Option<WorkspaceData
         group_companies,
         shortcuts,
         default_export_dir,
+        theme,
     }))
 }
 

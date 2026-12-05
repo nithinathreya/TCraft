@@ -1,5 +1,5 @@
 use crate::accounting::{compute_financials, compute_ledger_statement, compute_ratio_analysis, ledger_closing_balance};
-use crate::api_server::{compute_webhook_signature, spawn_api_server_thread};
+use crate::api_server::{compute_webhook_signature, spawn_api_server_thread, ApiServerHandle};
 use crate::audit::{
     export_audit_working_papers_pdf, run_indian_audit, AuditCheckStatus, AuditPeriodKind,
 };
@@ -29,6 +29,10 @@ use crate::pdf_import::{
 use crate::sample_data::{
     create_blank_company, create_company_backup, export_report_as_json, restore_company_backup,
     save_workspace,
+};
+use crate::theme_engine::{
+    apply_theme_to_egui, GatewaySection, KpiTileKind, SidebarPosition, StatusBarPosition,
+    ThemeConfig, ThemePreset, TopBarPosition,
 };
 use crate::smart_find::{SearchEntityKind, SmartFindIndex};
 use crate::sqlite_store::{
@@ -199,6 +203,7 @@ pub struct TallyApp {
     pub audit_log_to: String,
     pub backup_passphrase: String,
     pub api_server_url: String,
+    pub api_server_handle: Option<ApiServerHandle>,
     pub ims_sync_rx: Option<std::sync::mpsc::Receiver<Result<(usize, usize), String>>>,
 }
 
@@ -310,6 +315,7 @@ impl TallyApp {
             audit_log_to: String::new(),
             backup_passphrase: "tcraft-backup-key".into(),
             api_server_url: String::new(),
+            api_server_handle: None,
             ims_sync_rx: None,
         };
         app.reset_draft_voucher(VoucherType::Sales);
@@ -334,6 +340,29 @@ impl TallyApp {
             }
         }
         ".".into()
+    }
+
+    fn stop_api_server(&mut self) {
+        if let Some(handle) = self.api_server_handle.take() {
+            handle.stop();
+        }
+        self.api_server_url.clear();
+        self.set_status("Stopped Axum JSON API & Bank Webhook server", false);
+    }
+
+    fn start_api_server(&mut self, db_path: PathBuf) {
+        self.persist();
+        let port = self.active_company().portals.webhook_port;
+        let secret = self.active_company().portals.webhook_secret.clone();
+        match spawn_api_server_thread(db_path, port, secret) {
+            Ok(handle) => {
+                let url = handle.url.clone();
+                self.api_server_url = url.clone();
+                self.api_server_handle = Some(handle);
+                self.set_status(format!("Axum JSON API & Bank Webhook server running at {}", url), false);
+            }
+            Err(e) => self.set_status(e, true),
+        }
     }
 
     pub fn active_company(&self) -> &Company {
@@ -865,7 +894,7 @@ impl TallyApp {
     }
 
     pub fn show(&mut self, ctx: &Context) {
-        Self::apply_tally_theme(ctx);
+        apply_theme_to_egui(ctx, &self.ws.theme);
         self.handle_shortcuts(ctx);
 
         if let Some(rx) = &self.ims_sync_rx {
@@ -881,41 +910,84 @@ impl TallyApp {
             }
         }
 
-        // Top Bar (TCraft Header)
-        egui::TopBottomPanel::top("tally_top_bar").show(ctx, |ui| {
-            self.draw_top_bar(ui);
-        });
+        let top_pos = self.ws.theme.top_bar_position;
+        let status_pos = self.ws.theme.status_bar_position;
+        let nav_pos = self.ws.theme.shortcut_bar_position;
 
-        // Bottom Bar (Calculator + Status)
-        egui::TopBottomPanel::bottom("tally_bottom_bar").show(ctx, |ui| {
-            if self.show_calculator {
-                self.draw_calculator(ui);
-                ui.separator();
-            }
-            ui.horizontal(|ui| {
-                let col = if self.status_is_err {
-                    Color32::from_rgb(220, 38, 38)
-                } else {
-                    Color32::from_rgb(22, 163, 74)
-                };
-                ui.colored_label(col, RichText::new(&self.status_msg).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("Ctrl+A: Accept  |  Alt+G: Go To  |  Ctrl+N: Calc  |  Esc: Back")
-                            .small()
-                            .color(Color32::from_rgb(100, 116, 139)),
-                    );
+        // Main Menu Bar (Top or Bottom)
+        match top_pos {
+            TopBarPosition::Top => {
+                egui::TopBottomPanel::top("tally_top_bar").show(ctx, |ui| {
+                    self.draw_top_bar(ui);
                 });
-            });
-        });
+            }
+            TopBarPosition::Bottom => {
+                egui::TopBottomPanel::bottom("tally_top_bar").show(ctx, |ui| {
+                    self.draw_top_bar(ui);
+                });
+            }
+        }
 
-        // Right Button Bar (TCraft F2-F12)
-        egui::SidePanel::right("tally_right_bar")
-            .exact_width(172.0)
-            .resizable(false)
-            .show(ctx, |ui| {
-                self.draw_right_bar(ui);
-            });
+        // Status & Calculator Bar (Bottom, Top, or Hidden)
+        if status_pos != StatusBarPosition::Hidden {
+            let draw_status = |this: &mut Self, ui: &mut Ui| {
+                if this.show_calculator {
+                    this.draw_calculator(ui);
+                    ui.separator();
+                }
+                ui.horizontal(|ui| {
+                    let col = if this.status_is_err {
+                        Color32::from_rgb(220, 38, 38)
+                    } else {
+                        Color32::from_rgb(22, 163, 74)
+                    };
+                    ui.colored_label(col, RichText::new(&this.status_msg).strong());
+                    let muted = this.ws.theme.muted_text_c32();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("Ctrl+A: Accept  |  Alt+G: Go To  |  Ctrl+N: Calc  |  Esc: Back")
+                                .small()
+                                .color(muted),
+                        );
+                    });
+                });
+            };
+            match status_pos {
+                StatusBarPosition::Bottom => {
+                    egui::TopBottomPanel::bottom("tally_bottom_bar").show(ctx, |ui| draw_status(self, ui));
+                }
+                StatusBarPosition::Top => {
+                    egui::TopBottomPanel::top("tally_bottom_bar").show(ctx, |ui| draw_status(self, ui));
+                }
+                StatusBarPosition::Hidden => {}
+            }
+        }
+
+        // Rearrangeable Shortcuts / Navigation Bar (Left, Right, Top Strip, or Hidden)
+        match nav_pos {
+            SidebarPosition::Left => {
+                egui::SidePanel::left("tally_nav_bar")
+                    .exact_width(172.0)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        self.draw_right_bar(ui);
+                    });
+            }
+            SidebarPosition::Right => {
+                egui::SidePanel::right("tally_nav_bar")
+                    .exact_width(172.0)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        self.draw_right_bar(ui);
+                    });
+            }
+            SidebarPosition::Top => {
+                egui::TopBottomPanel::top("tally_nav_bar_top").show(ctx, |ui| {
+                    self.draw_horizontal_shortcut_bar(ui);
+                });
+            }
+            SidebarPosition::Hidden => {}
+        }
 
         // Main Central Panel
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -965,16 +1037,8 @@ impl TallyApp {
         }
     }
 
-    fn apply_tally_theme(ctx: &Context) {
-        let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = Color32::from_rgb(245, 247, 250);
-        visuals.window_fill = Color32::WHITE;
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(222, 228, 236));
-        visuals.selection.bg_fill = Color32::from_rgb(14, 92, 148);
-        ctx.set_visuals(visuals);
-    }
-
     fn draw_top_bar(&mut self, ui: &mut Ui) {
+        let brand_col = self.ws.theme.accent_c32();
         ui.add_space(5.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
@@ -982,7 +1046,7 @@ impl TallyApp {
                 RichText::new("TCraft")
                     .size(17.0)
                     .strong()
-                    .color(Color32::from_rgb(12, 74, 110)),
+                    .color(brand_col),
             );
             ui.separator();
 
@@ -1076,6 +1140,70 @@ impl TallyApp {
 
             if ui.button("🔍 Go To (Alt+G)").clicked() {
                 self.show_goto = true;
+            }
+
+            let mode_icon = if self.ws.theme.dark_mode { "🌙" } else { "☀" };
+            ui.menu_button(format!("🎨 {} ({})", self.ws.theme.preset.label(), mode_icon), |ui| {
+                if ui.checkbox(&mut self.ws.theme.dark_mode, "🌙 Dark Theme").changed() {
+                    self.persist();
+                    self.set_status(
+                        format!(
+                            "Switched {} to {} mode",
+                            self.ws.theme.preset.label(),
+                            if self.ws.theme.dark_mode { "Dark" } else { "Light" }
+                        ),
+                        false,
+                    );
+                }
+                ui.separator();
+                ui.label(RichText::new("Theme Presets (Light / Dark)").small().strong());
+                for preset in ThemePreset::all() {
+                    let active = self.ws.theme.preset == *preset;
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(active, preset.label()).clicked() {
+                            let dark = self.ws.theme.dark_mode;
+                            self.ws.theme = ThemeConfig::from_preset_with_mode(*preset, dark);
+                            self.persist();
+                            self.set_status(
+                                format!(
+                                    "Applied {} ({})",
+                                    preset.label(),
+                                    if dark { "Dark" } else { "Light" }
+                                ),
+                                false,
+                            );
+                            ui.close_menu();
+                        }
+                        if ui.small_button("☀").on_hover_text(format!("{} Light", preset.label())).clicked() {
+                            self.ws.theme = ThemeConfig::from_preset_with_mode(*preset, false);
+                            self.persist();
+                            self.set_status(format!("Applied {} (Light)", preset.label()), false);
+                            ui.close_menu();
+                        }
+                        if ui.small_button("🌙").on_hover_text(format!("{} Dark", preset.label())).clicked() {
+                            self.ws.theme = ThemeConfig::from_preset_with_mode(*preset, true);
+                            self.persist();
+                            self.set_status(format!("Applied {} (Dark)", preset.label()), false);
+                            ui.close_menu();
+                        }
+                    });
+                }
+                ui.separator();
+                if ui.button("🛠 Theme & Layout Studio...").clicked() {
+                    self.settings_tab = 6;
+                    self.navigate(Screen::CompanySettings);
+                    ui.close_menu();
+                }
+            });
+
+            if !self.api_server_url.is_empty() {
+                if ui
+                    .button(RichText::new("⏹ Stop Webhook API").color(Color32::from_rgb(220, 38, 38)))
+                    .on_hover_text(format!("Stop Axum server at {}", self.api_server_url))
+                    .clicked()
+                {
+                    self.stop_api_server();
+                }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1172,6 +1300,39 @@ impl TallyApp {
         }
     }
 
+    fn draw_horizontal_shortcut_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("🏠 Gateway").clicked() {
+                self.navigate(Screen::Gateway);
+            }
+            for (vt, label) in [
+                (VoucherType::Contra, "F4: Contra"),
+                (VoucherType::Payment, "F5: Payment"),
+                (VoucherType::Receipt, "F6: Receipt"),
+                (VoucherType::Journal, "F7: Journal"),
+                (VoucherType::Sales, "F8: Sales"),
+                (VoucherType::Purchase, "F9: Purchase"),
+            ] {
+                let active = self.screen == Screen::VoucherEntry && self.draft_voucher.voucher_type == vt;
+                if ui.selectable_label(active, label).clicked() {
+                    self.reset_draft_voucher(vt);
+                    self.navigate(Screen::VoucherEntry);
+                }
+            }
+            if ui.button("F11: Features").clicked() {
+                self.settings_tab = 1;
+                self.navigate(Screen::CompanySettings);
+            }
+            if ui.button("🎨 Theme Studio").clicked() {
+                self.settings_tab = 6;
+                self.navigate(Screen::CompanySettings);
+            }
+            if ui.button("Ctrl+N: Calc").clicked() {
+                self.show_calculator = !self.show_calculator;
+            }
+        });
+    }
+
     fn draw_gateway(&mut self, ui: &mut Ui) {
         let comp = self.active_company().clone();
         let fin = compute_financials(&comp, self.include_post_dated);
@@ -1182,8 +1343,23 @@ impl TallyApp {
                 + gstr3b.net_payable_igst
                 + gstr3b.net_payable_cess,
         );
+        let card_bg = self.ws.theme.card_c32();
+        let primary_col = self.ws.theme.primary_c32();
+        let muted_col = self.ws.theme.muted_text_c32();
+        let sections = self.ws.theme.gateway_sections.clone();
+        let kpi_order = self.ws.theme.kpi_order.clone();
+        let hidden_kpis = self.ws.theme.hidden_kpis.clone();
+        let swap_cols = self.ws.theme.swap_menu_columns;
 
-        ui.heading(RichText::new(format!("Gateway of TCraft — {}", comp.name)).strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(RichText::new(format!("Gateway of TCraft — {}", comp.name)).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("🎨 Customize Theme & Layout").clicked() {
+                    self.settings_tab = 6;
+                    self.navigate(Screen::CompanySettings);
+                }
+            });
+        });
         ui.label(
             RichText::new(format!(
                 "FY from {}  |  State: {} ({})  |  GSTIN: {}  |  UPI: {}",
@@ -1196,115 +1372,166 @@ impl TallyApp {
                     .map(|b| b.upi_id.as_str())
                     .unwrap_or("Not Configured")
             ))
-            .color(Color32::from_rgb(71, 85, 105)),
+            .color(muted_col),
         );
         ui.add_space(10.0);
 
-        // KPI Tiles
-        ui.columns(4, |cols| {
-            Self::kpi_card(&mut cols[0], "Sales Turnover", format!("₹ {:.2}", fin.sales_total), Color32::from_rgb(14, 116, 144));
-            Self::kpi_card(&mut cols[1], "Net Profit", format!("₹ {:.2}", fin.net_profit), Color32::from_rgb(21, 128, 61));
-            Self::kpi_card(&mut cols[2], "Cash & Bank", format!("₹ {:.2}", fin.cash_and_bank), Color32::from_rgb(30, 64, 175));
-            Self::kpi_card(&mut cols[3], "Net GST Payable", format!("₹ {:.2}", gst_payable), Color32::from_rgb(180, 83, 9));
-        });
-        ui.add_space(12.0);
-
-        // Gateway Menu Sections (2 columns)
-        ui.columns(2, |cols| {
-            egui::Frame::group(cols[0].style())
-                .fill(Color32::WHITE)
-                .inner_margin(12.0)
-                .show(&mut cols[0], |ui| {
-                    ui.label(RichText::new("MASTERS & TRANSACTIONS").strong().color(Color32::from_rgb(14, 92, 148)));
-                    ui.separator();
-                    if ui.button("📒 Create / View Masters (Ledgers, Stock, HSN, Units)").clicked() {
-                        self.navigate(Screen::Masters);
-                    }
-                    if ui.button("🧾 Vouchers — Sales (F8), Purchase (F9), Receipt (F6), Payment (F5)").clicked() {
-                        self.reset_draft_voucher(VoucherType::Sales);
-                        self.navigate(Screen::VoucherEntry);
-                    }
-                    if ui.button("📅 Day Book (All Vouchers & Edit/Delete)").clicked() {
-                        self.navigate(Screen::DayBook);
-                    }
-                    if ui.button("🖨 Invoice PDF Export & UPI QR Code Templates").clicked() {
-                        self.navigate(Screen::InvoicePreview);
-                    }
-                    if ui.button("🏦 Banking & Bank Reconciliation (BRS)").clicked() {
-                        self.navigate(Screen::Banking);
-                    }
-                    if ui.button("📄 Bill-wise Outstanding & Aging (Receivables / Payables)").clicked() {
-                        self.navigate(Screen::BillOutstanding);
-                    }
-                    if ui.button("📑 Ledger Statement (Account Ledger)").clicked() {
-                        if self.stmt_ledger_id.is_empty() {
-                            if let Some(first) = comp.ledgers.first() {
-                                self.stmt_ledger_id = first.id.clone();
+        for section in sections {
+            match section {
+                GatewaySection::KpiStrip => {
+                    let visible_kpis: Vec<KpiTileKind> = kpi_order
+                        .iter()
+                        .copied()
+                        .filter(|k| !hidden_kpis.contains(k))
+                        .collect();
+                    if !visible_kpis.is_empty() {
+                        ui.columns(visible_kpis.len(), |cols| {
+                            for (idx, kind) in visible_kpis.iter().enumerate() {
+                                let (title, val, color) = match kind {
+                                    KpiTileKind::SalesTurnover => (
+                                        "Sales Turnover",
+                                        format!("₹ {:.2}", fin.sales_total),
+                                        primary_col,
+                                    ),
+                                    KpiTileKind::NetProfit => (
+                                        "Net Profit",
+                                        format!("₹ {:.2}", fin.net_profit),
+                                        Color32::from_rgb(21, 128, 61),
+                                    ),
+                                    KpiTileKind::CashAndBank => (
+                                        "Cash & Bank",
+                                        format!("₹ {:.2}", fin.cash_and_bank),
+                                        Color32::from_rgb(30, 64, 175),
+                                    ),
+                                    KpiTileKind::NetGstPayable => (
+                                        "Net GST Payable",
+                                        format!("₹ {:.2}", gst_payable),
+                                        Color32::from_rgb(180, 83, 9),
+                                    ),
+                                };
+                                Self::kpi_card(&mut cols[idx], title, val, color);
                             }
+                        });
+                        ui.add_space(12.0);
+                    }
+                }
+                GatewaySection::MenuColumns => {
+                    let draw_masters_col = |this: &mut Self, ui: &mut Ui| {
+                        egui::Frame::group(ui.style())
+                            .fill(card_bg)
+                            .inner_margin(12.0)
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("MASTERS & TRANSACTIONS").strong().color(primary_col));
+                                ui.separator();
+                                if ui.button("📒 Create / View Masters (Ledgers, Stock, HSN, Units)").clicked() {
+                                    this.navigate(Screen::Masters);
+                                }
+                                if ui.button("🧾 Vouchers — Sales (F8), Purchase (F9), Receipt (F6), Payment (F5)").clicked() {
+                                    this.reset_draft_voucher(VoucherType::Sales);
+                                    this.navigate(Screen::VoucherEntry);
+                                }
+                                if ui.button("📅 Day Book (All Vouchers & Edit/Delete)").clicked() {
+                                    this.navigate(Screen::DayBook);
+                                }
+                                if ui.button("🖨 Invoice PDF Export & UPI QR Code Templates").clicked() {
+                                    this.navigate(Screen::InvoicePreview);
+                                }
+                                if ui.button("🏦 Banking & Bank Reconciliation (BRS)").clicked() {
+                                    this.navigate(Screen::Banking);
+                                }
+                                if ui.button("📄 Bill-wise Outstanding & Aging (Receivables / Payables)").clicked() {
+                                    this.navigate(Screen::BillOutstanding);
+                                }
+                                if ui.button("📑 Ledger Statement (Account Ledger)").clicked() {
+                                    if this.stmt_ledger_id.is_empty() {
+                                        if let Some(first) = comp.ledgers.first() {
+                                            this.stmt_ledger_id = first.id.clone();
+                                        }
+                                    }
+                                    this.navigate(Screen::LedgerStatement);
+                                }
+                                if ui.button("⚙ Company Settings, Bank Accounts & UPI Setup").clicked() {
+                                    this.settings_tab = 3;
+                                    this.navigate(Screen::CompanySettings);
+                                }
+                            });
+                    };
+                    let draw_reports_col = |this: &mut Self, ui: &mut Ui| {
+                        egui::Frame::group(ui.style())
+                            .fill(card_bg)
+                            .inner_margin(12.0)
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("FINANCIAL & GST STATUTORY REPORTS").strong().color(primary_col));
+                                ui.separator();
+                                if ui.button("📊 Balance Sheet").clicked() {
+                                    this.navigate(Screen::BalanceSheet);
+                                }
+                                if ui.button("📈 Profit & Loss A/c").clicked() {
+                                    this.navigate(Screen::ProfitAndLoss);
+                                }
+                                if ui.button("⚖ Trial Balance").clicked() {
+                                    this.navigate(Screen::TrialBalance);
+                                }
+                                if ui.button("📦 Stock Summary (Closing Qty & Value)").clicked() {
+                                    this.navigate(Screen::StockSummary);
+                                }
+                                if ui.button("🇮🇳 GST Reports (GSTR-1, GSTR-3B, HSN, e-Invoice)").clicked() {
+                                    this.navigate(Screen::GstReturns);
+                                }
+                                if ui.button("📐 Ratio Analysis & Group Company Consolidation").clicked() {
+                                    this.navigate(Screen::RatioAnalysis);
+                                }
+                                if ui.button("📊 Visual Analytics & Charts (Ind AS / TCraft)").clicked() {
+                                    this.navigate(Screen::AnalyticsCharts);
+                                }
+                                if ui.button("🛡 Edit Log (MCA Audit Trail)").clicked() {
+                                    this.navigate(Screen::EditLog);
+                                }
+                                if ui.button("📋 Yearly / Quarterly Audit Prep (Ind AS)").clicked() {
+                                    this.navigate(Screen::AuditPrep);
+                                }
+                            });
+                    };
+
+                    ui.columns(2, |cols| {
+                        if swap_cols {
+                            draw_reports_col(self, &mut cols[0]);
+                            draw_masters_col(self, &mut cols[1]);
+                        } else {
+                            draw_masters_col(self, &mut cols[0]);
+                            draw_reports_col(self, &mut cols[1]);
                         }
-                        self.navigate(Screen::LedgerStatement);
+                    });
+                    ui.add_space(10.0);
+                }
+                GatewaySection::QuickExport => {
+                    if ui.button("📥 Export Complete Financial & GST Report (PDF)").clicked() {
+                        let gstr1 = compute_gstr1(&comp, &self.gst_period);
+                        let out_path = PathBuf::from(&self.export_dir).join("TCraft_Financial_Report.pdf");
+                        match export_financial_report_pdf(&out_path, &comp, &fin, &gstr1, &gstr3b) {
+                            Ok(()) => self.set_status(format!("Exported PDF to {}", out_path.display()), false),
+                            Err(e) => self.set_status(e, true),
+                        }
                     }
-                    if ui.button("⚙ Company Settings, Bank Accounts & UPI Setup").clicked() {
-                        self.settings_tab = 3;
-                        self.navigate(Screen::CompanySettings);
-                    }
-                });
-
-            egui::Frame::group(cols[1].style())
-                .fill(Color32::WHITE)
-                .inner_margin(12.0)
-                .show(&mut cols[1], |ui| {
-                    ui.label(RichText::new("FINANCIAL & GST STATUTORY REPORTS").strong().color(Color32::from_rgb(14, 92, 148)));
-                    ui.separator();
-                    if ui.button("📊 Balance Sheet").clicked() {
-                        self.navigate(Screen::BalanceSheet);
-                    }
-                    if ui.button("📈 Profit & Loss A/c").clicked() {
-                        self.navigate(Screen::ProfitAndLoss);
-                    }
-                    if ui.button("⚖ Trial Balance").clicked() {
-                        self.navigate(Screen::TrialBalance);
-                    }
-                    if ui.button("📦 Stock Summary (Closing Qty & Value)").clicked() {
-                        self.navigate(Screen::StockSummary);
-                    }
-                    if ui.button("🇮🇳 GST Reports (GSTR-1, GSTR-3B, HSN, e-Invoice)").clicked() {
-                        self.navigate(Screen::GstReturns);
-                    }
-                    if ui.button("📐 Ratio Analysis & Group Company Consolidation").clicked() {
-                        self.navigate(Screen::RatioAnalysis);
-                    }
-                    if ui.button("📊 Visual Analytics & Charts (Ind AS / TCraft)").clicked() {
-                        self.navigate(Screen::AnalyticsCharts);
-                    }
-                    if ui.button("🛡 Edit Log (MCA Audit Trail)").clicked() {
-                        self.navigate(Screen::EditLog);
-                    }
-                    if ui.button("📋 Yearly / Quarterly Audit Prep (Ind AS)").clicked() {
-                        self.navigate(Screen::AuditPrep);
-                    }
-                });
-        });
-
-        ui.add_space(10.0);
-        // Quick Export Financial PDF button
-        if ui.button("📥 Export Complete Financial & GST Report (PDF)").clicked() {
-            let gstr1 = compute_gstr1(&comp, &self.gst_period);
-            let out_path = PathBuf::from(&self.export_dir).join("TCraft_Financial_Report.pdf");
-            match export_financial_report_pdf(&out_path, &comp, &fin, &gstr1, &gstr3b) {
-                Ok(()) => self.set_status(format!("Exported PDF to {}", out_path.display()), false),
-                Err(e) => self.set_status(e, true),
+                    ui.add_space(6.0);
+                }
             }
         }
     }
 
     fn kpi_card(ui: &mut Ui, title: &str, value: String, color: Color32) {
+        let card_bg = ui.visuals().window_fill;
+        let muted_col = if ui.visuals().dark_mode {
+            Color32::from_rgb(156, 163, 175)
+        } else {
+            Color32::from_rgb(100, 116, 139)
+        };
         egui::Frame::group(ui.style())
-            .fill(Color32::WHITE)
+            .fill(card_bg)
             .inner_margin(10.0)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new(title).small().color(Color32::from_rgb(100, 116, 139)));
+                ui.label(RichText::new(title).small().color(muted_col));
                 ui.label(RichText::new(value).size(18.0).strong().color(color));
             });
     }
@@ -1955,21 +2182,21 @@ impl TallyApp {
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("📤 Export Ledgers to Tally XML").clicked() {
+                    if ui.button("📤 Export Ledgers to TCraft XML").clicked() {
                         let xml = export_ledgers_to_xml(&comp);
-                        let p = PathBuf::from(&self.export_dir).join("TCraft_Ledgers_Tally.xml");
+                        let p = PathBuf::from(&self.export_dir).join("TCraft_Ledgers.xml");
                         match std::fs::write(&p, xml) {
-                            Ok(()) => self.set_status(format!("Exported Tally XML to {}", p.display()), false),
+                            Ok(()) => self.set_status(format!("Exported TCraft XML to {}", p.display()), false),
                             Err(e) => self.set_status(e.to_string(), true),
                         }
                     }
-                    if ui.button("📥 Import Ledgers from Tally XML...").clicked() {
+                    if ui.button("📥 Import Ledgers from TCraft XML...").clicked() {
                         if let Some(file) = rfd::FileDialog::new().add_filter("XML", &["xml"]).pick_file() {
                             match std::fs::read_to_string(&file) {
                                 Ok(xml) => match import_ledgers_from_xml(self.active_company_mut(), &xml) {
                                     Ok(cnt) => {
                                         self.persist();
-                                        self.set_status(format!("Imported {} ledgers from Tally XML", cnt), false);
+                                        self.set_status(format!("Imported {} ledgers from TCraft XML", cnt), false);
                                     }
                                     Err(e) => self.set_status(e, true),
                                 },
@@ -2778,6 +3005,7 @@ impl TallyApp {
             ui.selectable_value(&mut self.settings_tab, 3, "🏦 Bank Accounts & UPI QR");
             ui.selectable_value(&mut self.settings_tab, 4, "⌨ Keyboard Shortcuts");
             ui.selectable_value(&mut self.settings_tab, 5, "🌐 Banking & GST Websites");
+            ui.selectable_value(&mut self.settings_tab, 6, "🎨 Theme & Layout Studio");
         });
         ui.separator();
 
@@ -2997,19 +3225,14 @@ impl TallyApp {
                 ui.horizontal_wrapped(|ui| {
                     if self.api_server_url.is_empty() {
                         let port = self.active_company().portals.webhook_port;
-                        let secret = self.active_company().portals.webhook_secret.clone();
                         if ui.button(format!("🌐 Start JSON API & Webhook Server (:{})", port)).clicked() {
-                            self.persist();
-                            match spawn_api_server_thread(db_path.clone(), port, secret) {
-                                Ok(url) => {
-                                    self.api_server_url = url.clone();
-                                    self.set_status(format!("Axum JSON API & Bank Webhook server running at {}", url), false);
-                                }
-                                Err(e) => self.set_status(e, true),
-                            }
+                            self.start_api_server(db_path.clone());
                         }
                     } else {
                         ui.colored_label(Color32::from_rgb(21, 128, 61), format!("● API & Webhooks Live: {}", self.api_server_url));
+                        if ui.button("⏹ Stop API & Webhook Server").clicked() {
+                            self.stop_api_server();
+                        }
                     }
                     if let Ok(mig) = get_migration_state(&db_path, "vouchers_v2_schema") {
                         if ui.button(format!("⚙ Migration Step ({}/{} — {})", mig.processed_rows, mig.total_rows, mig.status)).clicked() {
@@ -3249,19 +3472,14 @@ impl TallyApp {
                         }
                         if self.api_server_url.is_empty() {
                             let port = self.active_company().portals.webhook_port;
-                            let secret = self.active_company().portals.webhook_secret.clone();
                             if ui.button(format!("🌐 Start Webhook & JSON API Server (:{})", port)).clicked() {
-                                self.persist();
-                                match spawn_api_server_thread(sqlite_db_path(), port, secret) {
-                                    Ok(url) => {
-                                        self.api_server_url = url.clone();
-                                        self.set_status(format!("PrimeBanking Webhook & JSON API running at {}", url), false);
-                                    }
-                                    Err(e) => self.set_status(e, true),
-                                }
+                                self.start_api_server(sqlite_db_path());
                             }
                         } else {
                             ui.colored_label(Color32::from_rgb(21, 128, 61), format!("● Live: {}/api/v1/webhooks/bank", self.api_server_url));
+                            if ui.button("⏹ Stop Webhook Server").clicked() {
+                                self.stop_api_server();
+                            }
                         }
                         if ui.button("🧪 Verify Webhook HMAC Signature").clicked() {
                             let secret = self.active_company().portals.webhook_secret.clone();
@@ -3269,6 +3487,185 @@ impl TallyApp {
                             self.set_status(format!("Webhook HMAC-SHA256 ready (sample sig: {}...)", &sample_sig[..16.min(sample_sig.len())]), false);
                         }
                     });
+                });
+            }
+            6 => {
+                ui.label(RichText::new("Theme Presets (TCraft Classic, Frappe Books, TCraft-Z, TCraft-Q, TCraft-O)").strong().size(14.0));
+                ui.horizontal_wrapped(|ui| {
+                    for preset in ThemePreset::all() {
+                        let selected = self.ws.theme.preset == *preset;
+                        let p_cfg = ThemeConfig::from_preset(*preset);
+                        egui::Frame::group(ui.style())
+                            .fill(if selected { p_cfg.primary_c32() } else { self.ws.theme.card_c32() })
+                            .inner_margin(6.0)
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(preset.label())
+                                            .strong()
+                                            .color(if selected { Color32::WHITE } else { ui.visuals().text_color() }),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("☀ Light").on_hover_text(preset.tagline()).clicked() {
+                                            self.ws.theme = ThemeConfig::from_preset_with_mode(*preset, false);
+                                            self.persist();
+                                            self.set_status(format!("Switched to {} (Light)", preset.label()), false);
+                                        }
+                                        if ui.small_button("🌙 Dark").on_hover_text(format!("{} (Dark)", preset.tagline())).clicked() {
+                                            self.ws.theme = ThemeConfig::from_preset_with_mode(*preset, true);
+                                            self.persist();
+                                            self.set_status(format!("Switched to {} (Dark)", preset.label()), false);
+                                        }
+                                    });
+                                });
+                            });
+                    }
+                });
+                ui.label(
+                    RichText::new(format!(
+                        "Active Preset: {} ({}) — {}",
+                        self.ws.theme.preset.label(),
+                        if self.ws.theme.dark_mode { "Dark" } else { "Light" },
+                        self.ws.theme.preset.tagline()
+                    ))
+                    .small()
+                    .color(self.ws.theme.muted_text_c32()),
+                );
+                ui.add_space(10.0);
+
+                ui.columns(2, |cols| {
+                    egui::Frame::group(cols[0].style()).fill(self.ws.theme.card_c32()).inner_margin(10.0).show(&mut cols[0], |ui| {
+                        ui.label(RichText::new("REARRANGE UI PANELS & GATEWAY").strong().color(self.ws.theme.primary_c32()));
+                        ui.separator();
+
+                        egui::Grid::new("theme_layout_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                            ui.label("Main Menu Bar Position:");
+                            egui::ComboBox::from_id_salt("top_bar_pos_cb")
+                                .selected_text(self.ws.theme.top_bar_position.label())
+                                .show_ui(ui, |ui| {
+                                    for pos in TopBarPosition::all() {
+                                        ui.selectable_value(&mut self.ws.theme.top_bar_position, *pos, pos.label());
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label("Shortcuts / Nav Bar:");
+                            egui::ComboBox::from_id_salt("nav_bar_pos_cb")
+                                .selected_text(self.ws.theme.shortcut_bar_position.label())
+                                .show_ui(ui, |ui| {
+                                    for pos in SidebarPosition::all() {
+                                        ui.selectable_value(&mut self.ws.theme.shortcut_bar_position, *pos, pos.label());
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label("Status & Calc Bar:");
+                            egui::ComboBox::from_id_salt("status_bar_pos_cb")
+                                .selected_text(self.ws.theme.status_bar_position.label())
+                                .show_ui(ui, |ui| {
+                                    for pos in StatusBarPosition::all() {
+                                        ui.selectable_value(&mut self.ws.theme.status_bar_position, *pos, pos.label());
+                                    }
+                                });
+                            ui.end_row();
+                        });
+
+                        ui.checkbox(&mut self.ws.theme.swap_menu_columns, "Swap Gateway Left/Right Menu Columns");
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Gateway Section Order (Top -> Bottom):").strong());
+                        let sec_len = self.ws.theme.gateway_sections.len();
+                        let mut swap_sec: Option<(usize, usize)> = None;
+                        for (i, sec) in self.ws.theme.gateway_sections.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("{}. {}", i + 1, sec.label()));
+                                if i > 0 && ui.small_button("⬆").clicked() {
+                                    swap_sec = Some((i, i - 1));
+                                }
+                                if i + 1 < sec_len && ui.small_button("⬇").clicked() {
+                                    swap_sec = Some((i, i + 1));
+                                }
+                            });
+                        }
+                        if let Some((a, b)) = swap_sec {
+                            self.ws.theme.gateway_sections.swap(a, b);
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("KPI Tiles Order & Visibility:").strong());
+                        let kpi_len = self.ws.theme.kpi_order.len();
+                        let mut swap_kpi: Option<(usize, usize)> = None;
+                        let mut toggle_kpi: Option<KpiTileKind> = None;
+                        for (i, kpi) in self.ws.theme.kpi_order.iter().enumerate() {
+                            let mut visible = !self.ws.theme.hidden_kpis.contains(kpi);
+                            ui.horizontal(|ui| {
+                                if ui.checkbox(&mut visible, kpi.label()).changed() {
+                                    toggle_kpi = Some(*kpi);
+                                }
+                                if i > 0 && ui.small_button("⬅").clicked() {
+                                    swap_kpi = Some((i, i - 1));
+                                }
+                                if i + 1 < kpi_len && ui.small_button("➡").clicked() {
+                                    swap_kpi = Some((i, i + 1));
+                                }
+                            });
+                        }
+                        if let Some((a, b)) = swap_kpi {
+                            self.ws.theme.kpi_order.swap(a, b);
+                        }
+                        if let Some(k) = toggle_kpi {
+                            if let Some(pos) = self.ws.theme.hidden_kpis.iter().position(|x| *x == k) {
+                                self.ws.theme.hidden_kpis.remove(pos);
+                            } else {
+                                self.ws.theme.hidden_kpis.push(k);
+                            }
+                        }
+                    });
+
+                    egui::Frame::group(cols[1].style()).fill(self.ws.theme.card_c32()).inner_margin(10.0).show(&mut cols[1], |ui| {
+                        ui.label(RichText::new("COLORS, TYPOGRAPHY & APPEARANCE").strong().color(self.ws.theme.primary_c32()));
+                        ui.separator();
+                        ui.checkbox(&mut self.ws.theme.dark_mode, "Dark Mode");
+                        ui.checkbox(&mut self.ws.theme.compact_mode, "Compact Spacing Mode");
+                        ui.add_space(4.0);
+                        egui::Grid::new("theme_color_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                            ui.label("Panel Background:");
+                            ui.color_edit_button_srgb(&mut self.ws.theme.panel_bg);
+                            ui.end_row();
+                            ui.label("Card Background:");
+                            ui.color_edit_button_srgb(&mut self.ws.theme.card_bg);
+                            ui.end_row();
+                            ui.label("Primary Accent:");
+                            ui.color_edit_button_srgb(&mut self.ws.theme.primary_color);
+                            ui.end_row();
+                            ui.label("Brand / Secondary Accent:");
+                            ui.color_edit_button_srgb(&mut self.ws.theme.accent_color);
+                            ui.end_row();
+                            ui.label("Border Color:");
+                            ui.color_edit_button_srgb(&mut self.ws.theme.border_color);
+                            ui.end_row();
+                            ui.label("Corner Radius:");
+                            ui.add(egui::Slider::new(&mut self.ws.theme.corner_radius, 0.0..=14.0).suffix(" px"));
+                            ui.end_row();
+                            ui.label("Font Scale:");
+                            ui.add(egui::Slider::new(&mut self.ws.theme.font_scale, 0.85..=1.25).suffix("x"));
+                            ui.end_row();
+                        });
+                    });
+                });
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("💾 Save Theme & Layout").clicked() {
+                        self.persist();
+                        self.set_status("Theme & UI layout saved to SQLite", false);
+                    }
+                    if ui.button("↺ Reset Current Preset").clicked() {
+                        let preset = self.ws.theme.preset;
+                        let dark = self.ws.theme.dark_mode;
+                        self.ws.theme = ThemeConfig::from_preset_with_mode(preset, dark);
+                        self.persist();
+                        self.set_status(format!("Reset {} preset to defaults", preset.label()), false);
+                    }
                 });
             }
             _ => {
@@ -4567,7 +4964,7 @@ impl TallyApp {
                     ("AI / MCP Server Setup", Screen::McpSetup),
                     ("Yearly / Quarterly Audit Prep (Ind AS)", Screen::AuditPrep),
                     ("Banking & Reconciliation", Screen::Banking),
-                    ("Masters & Tally XML (Alt+M)", Screen::Masters),
+                    ("Masters & TCraft XML (Alt+M)", Screen::Masters),
                     ("Company Settings, SQLite & Backup (Alt+K)", Screen::CompanySettings),
                     ("Ratio Analysis (Alt+R)", Screen::RatioAnalysis),
                     ("Visual Analytics & Charts (Alt+V)", Screen::AnalyticsCharts),

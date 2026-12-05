@@ -1,0 +1,462 @@
+//! TCraft Theme & Rearrangeable Layout Engine
+//! Supports built-in presets (TCraft Classic, Frappe Books, Zoho Books, QuickBooks, Odoo)
+//! plus live rearrangement of panels, Gateway sections, KPI cards, menu columns, and colors.
+
+use eframe::egui::{self, Color32, Context, Rounding, Stroke};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemePreset {
+    TCraftClassic,
+    FrappeBooks,
+    ZohoBooks,
+    QuickBooks,
+    Odoo,
+}
+
+impl ThemePreset {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::TCraftClassic,
+            Self::FrappeBooks,
+            Self::ZohoBooks,
+            Self::QuickBooks,
+            Self::Odoo,
+        ]
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::TCraftClassic => "TCraft Classic",
+            Self::FrappeBooks => "Frappe Books",
+            Self::ZohoBooks => "TCraft-Z",
+            Self::QuickBooks => "TCraft-Q",
+            Self::Odoo => "TCraft-O",
+        }
+    }
+
+    pub fn tagline(&self) -> &'static str {
+        match self {
+            Self::TCraftClassic => "Ocean Blue • Right Shortcuts • KPIs First",
+            Self::FrappeBooks => "Minimalist Frappe Blue • Left Sidebar • Rounded Cards",
+            Self::ZohoBooks => "Blue & Emerald • Left Sidebar • Clean Ledger Grid",
+            Self::QuickBooks => "Emerald Green • Left Sidebar • Action-First Dashboard",
+            Self::Odoo => "Plum & Teal • Top/Right Bar • ERP App Layout",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SidebarPosition {
+    Left,
+    Right,
+    Top,
+    Hidden,
+}
+
+impl SidebarPosition {
+    pub fn all() -> &'static [Self] {
+        &[Self::Left, Self::Right, Self::Top, Self::Hidden]
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Left => "Left Sidebar",
+            Self::Right => "Right Sidebar",
+            Self::Top => "Top Strip",
+            Self::Hidden => "Hidden",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TopBarPosition {
+    Top,
+    Bottom,
+}
+
+impl TopBarPosition {
+    pub fn all() -> &'static [Self] {
+        &[Self::Top, Self::Bottom]
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Top => "Top",
+            Self::Bottom => "Bottom",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusBarPosition {
+    Bottom,
+    Top,
+    Hidden,
+}
+
+impl StatusBarPosition {
+    pub fn all() -> &'static [Self] {
+        &[Self::Bottom, Self::Top, Self::Hidden]
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Bottom => "Bottom",
+            Self::Top => "Top",
+            Self::Hidden => "Hidden",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GatewaySection {
+    KpiStrip,
+    MenuColumns,
+    QuickExport,
+}
+
+impl GatewaySection {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::KpiStrip => "KPI Summary Tiles",
+            Self::MenuColumns => "Masters & Reports Columns",
+            Self::QuickExport => "Quick PDF Export Bar",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KpiTileKind {
+    SalesTurnover,
+    NetProfit,
+    CashAndBank,
+    NetGstPayable,
+}
+
+impl KpiTileKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::SalesTurnover => "Sales Turnover",
+            Self::NetProfit => "Net Profit",
+            Self::CashAndBank => "Cash & Bank",
+            Self::NetGstPayable => "Net GST Payable",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeConfig {
+    pub preset: ThemePreset,
+    pub dark_mode: bool,
+    pub panel_bg: [u8; 3],
+    pub card_bg: [u8; 3],
+    pub primary_color: [u8; 3],
+    pub accent_color: [u8; 3],
+    pub border_color: [u8; 3],
+    pub corner_radius: f32,
+    pub font_scale: f32,
+    pub compact_mode: bool,
+    // Rearrangeable UI layout
+    pub shortcut_bar_position: SidebarPosition,
+    pub top_bar_position: TopBarPosition,
+    pub status_bar_position: StatusBarPosition,
+    pub gateway_sections: Vec<GatewaySection>,
+    pub kpi_order: Vec<KpiTileKind>,
+    pub hidden_kpis: Vec<KpiTileKind>,
+    pub swap_menu_columns: bool,
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self::from_preset(ThemePreset::TCraftClassic)
+    }
+}
+
+impl ThemeConfig {
+    pub fn from_preset_with_mode(preset: ThemePreset, dark_mode: bool) -> Self {
+        let mut cfg = Self::from_preset(preset);
+        cfg.dark_mode = dark_mode;
+        cfg
+    }
+
+    pub fn from_preset(preset: ThemePreset) -> Self {
+        match preset {
+            ThemePreset::TCraftClassic => Self {
+                preset,
+                dark_mode: false,
+                panel_bg: [245, 247, 250],
+                card_bg: [255, 255, 255],
+                primary_color: [14, 92, 148],
+                accent_color: [12, 74, 110],
+                border_color: [222, 228, 236],
+                corner_radius: 4.0,
+                font_scale: 1.0,
+                compact_mode: false,
+                shortcut_bar_position: SidebarPosition::Right,
+                top_bar_position: TopBarPosition::Top,
+                status_bar_position: StatusBarPosition::Bottom,
+                gateway_sections: vec![
+                    GatewaySection::KpiStrip,
+                    GatewaySection::MenuColumns,
+                    GatewaySection::QuickExport,
+                ],
+                kpi_order: vec![
+                    KpiTileKind::SalesTurnover,
+                    KpiTileKind::NetProfit,
+                    KpiTileKind::CashAndBank,
+                    KpiTileKind::NetGstPayable,
+                ],
+                hidden_kpis: Vec::new(),
+                swap_menu_columns: false,
+            },
+            ThemePreset::FrappeBooks => Self {
+                preset,
+                dark_mode: false,
+                panel_bg: [249, 250, 251],
+                card_bg: [255, 255, 255],
+                primary_color: [36, 144, 239], // Frappe Blue #2490EF
+                accent_color: [31, 41, 55],
+                border_color: [229, 231, 235],
+                corner_radius: 8.0,
+                font_scale: 1.02,
+                compact_mode: false,
+                shortcut_bar_position: SidebarPosition::Left,
+                top_bar_position: TopBarPosition::Top,
+                status_bar_position: StatusBarPosition::Bottom,
+                gateway_sections: vec![
+                    GatewaySection::KpiStrip,
+                    GatewaySection::MenuColumns,
+                    GatewaySection::QuickExport,
+                ],
+                kpi_order: vec![
+                    KpiTileKind::SalesTurnover,
+                    KpiTileKind::CashAndBank,
+                    KpiTileKind::NetProfit,
+                    KpiTileKind::NetGstPayable,
+                ],
+                hidden_kpis: Vec::new(),
+                swap_menu_columns: false,
+            },
+            ThemePreset::ZohoBooks => Self {
+                preset,
+                dark_mode: false,
+                panel_bg: [244, 246, 249],
+                card_bg: [255, 255, 255],
+                primary_color: [44, 123, 229], // Zoho Blue #2C7BE5
+                accent_color: [16, 185, 129],  // Zoho Emerald #10B981
+                border_color: [220, 227, 236],
+                corner_radius: 6.0,
+                font_scale: 1.0,
+                compact_mode: false,
+                shortcut_bar_position: SidebarPosition::Left,
+                top_bar_position: TopBarPosition::Top,
+                status_bar_position: StatusBarPosition::Bottom,
+                gateway_sections: vec![
+                    GatewaySection::KpiStrip,
+                    GatewaySection::MenuColumns,
+                    GatewaySection::QuickExport,
+                ],
+                kpi_order: vec![
+                    KpiTileKind::CashAndBank,
+                    KpiTileKind::SalesTurnover,
+                    KpiTileKind::NetProfit,
+                    KpiTileKind::NetGstPayable,
+                ],
+                hidden_kpis: Vec::new(),
+                swap_menu_columns: false,
+            },
+            ThemePreset::QuickBooks => Self {
+                preset,
+                dark_mode: false,
+                panel_bg: [244, 245, 248],
+                card_bg: [255, 255, 255],
+                primary_color: [44, 160, 28], // QuickBooks Green #2CA01C
+                accent_color: [57, 58, 61],   // Intuit Charcoal #393A3D
+                border_color: [212, 215, 220],
+                corner_radius: 6.0,
+                font_scale: 1.0,
+                compact_mode: false,
+                shortcut_bar_position: SidebarPosition::Left,
+                top_bar_position: TopBarPosition::Top,
+                status_bar_position: StatusBarPosition::Bottom,
+                gateway_sections: vec![
+                    GatewaySection::MenuColumns,
+                    GatewaySection::KpiStrip,
+                    GatewaySection::QuickExport,
+                ],
+                kpi_order: vec![
+                    KpiTileKind::NetProfit,
+                    KpiTileKind::SalesTurnover,
+                    KpiTileKind::CashAndBank,
+                    KpiTileKind::NetGstPayable,
+                ],
+                hidden_kpis: Vec::new(),
+                swap_menu_columns: false,
+            },
+            ThemePreset::Odoo => Self {
+                preset,
+                dark_mode: false,
+                panel_bg: [248, 249, 250],
+                card_bg: [255, 255, 255],
+                primary_color: [113, 75, 103], // Odoo Purple #714B67
+                accent_color: [1, 126, 132],   // Odoo Teal #017E84
+                border_color: [222, 226, 230],
+                corner_radius: 4.0,
+                font_scale: 1.0,
+                compact_mode: false,
+                shortcut_bar_position: SidebarPosition::Top,
+                top_bar_position: TopBarPosition::Top,
+                status_bar_position: StatusBarPosition::Bottom,
+                gateway_sections: vec![
+                    GatewaySection::MenuColumns,
+                    GatewaySection::KpiStrip,
+                    GatewaySection::QuickExport,
+                ],
+                kpi_order: vec![
+                    KpiTileKind::SalesTurnover,
+                    KpiTileKind::NetProfit,
+                    KpiTileKind::NetGstPayable,
+                    KpiTileKind::CashAndBank,
+                ],
+                hidden_kpis: Vec::new(),
+                swap_menu_columns: true,
+            },
+        }
+    }
+
+    pub fn panel_c32(&self) -> Color32 {
+        if self.dark_mode {
+            Color32::from_rgb(24, 28, 36)
+        } else {
+            Color32::from_rgb(self.panel_bg[0], self.panel_bg[1], self.panel_bg[2])
+        }
+    }
+
+    pub fn card_c32(&self) -> Color32 {
+        if self.dark_mode {
+            Color32::from_rgb(33, 39, 50)
+        } else {
+            Color32::from_rgb(self.card_bg[0], self.card_bg[1], self.card_bg[2])
+        }
+    }
+
+    pub fn primary_c32(&self) -> Color32 {
+        Color32::from_rgb(self.primary_color[0], self.primary_color[1], self.primary_color[2])
+    }
+
+    pub fn accent_c32(&self) -> Color32 {
+        Color32::from_rgb(self.accent_color[0], self.accent_color[1], self.accent_color[2])
+    }
+
+    pub fn border_c32(&self) -> Color32 {
+        if self.dark_mode {
+            Color32::from_rgb(55, 65, 81)
+        } else {
+            Color32::from_rgb(self.border_color[0], self.border_color[1], self.border_color[2])
+        }
+    }
+
+    pub fn muted_text_c32(&self) -> Color32 {
+        if self.dark_mode {
+            Color32::from_rgb(156, 163, 175)
+        } else {
+            Color32::from_rgb(100, 116, 139)
+        }
+    }
+}
+
+pub fn apply_theme_to_egui(ctx: &Context, cfg: &ThemeConfig) {
+    let mut visuals = if cfg.dark_mode {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+
+    let panel_bg = cfg.panel_c32();
+    let card_bg = cfg.card_c32();
+    let primary = cfg.primary_c32();
+    let border = cfg.border_c32();
+    let rounding = Rounding::same(cfg.corner_radius.clamp(0.0, 16.0));
+
+    visuals.panel_fill = panel_bg;
+    visuals.window_fill = card_bg;
+    visuals.extreme_bg_color = card_bg;
+    visuals.selection.bg_fill = primary;
+    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+
+    visuals.widgets.noninteractive.bg_fill = card_bg;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border);
+    visuals.widgets.noninteractive.rounding = rounding;
+
+    visuals.widgets.inactive.rounding = rounding;
+    visuals.widgets.hovered.rounding = rounding;
+    visuals.widgets.active.rounding = rounding;
+    visuals.widgets.open.rounding = rounding;
+
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, primary);
+    visuals.window_rounding = rounding;
+
+    ctx.set_visuals(visuals);
+
+    let mut style = (*ctx.style()).clone();
+    if cfg.compact_mode {
+        style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+        style.spacing.button_padding = egui::vec2(6.0, 3.0);
+    } else {
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(8.0, 5.0);
+    }
+    let scale = cfg.font_scale.clamp(0.85, 1.3);
+    for (text_style, font_id) in style.text_styles.iter_mut() {
+        let base = match text_style {
+            egui::TextStyle::Small => 10.5,
+            egui::TextStyle::Body => 13.5,
+            egui::TextStyle::Button => 13.0,
+            egui::TextStyle::Heading => 19.0,
+            egui::TextStyle::Monospace => 13.0,
+            egui::TextStyle::Name(_) => 13.5,
+        };
+        font_id.size = base * scale;
+    }
+    ctx.set_style(style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_all_five_presets_and_layout_rearrangement() {
+        assert_eq!(ThemePreset::ZohoBooks.label(), "TCraft-Z");
+        assert_eq!(ThemePreset::QuickBooks.label(), "TCraft-Q");
+        assert_eq!(ThemePreset::Odoo.label(), "TCraft-O");
+
+        for preset in ThemePreset::all() {
+            let cfg = ThemeConfig::from_preset(*preset);
+            assert_eq!(cfg.preset, *preset);
+            assert!(!cfg.dark_mode);
+            assert_eq!(cfg.gateway_sections.len(), 3);
+            assert_eq!(cfg.kpi_order.len(), 4);
+            let dark_cfg = ThemeConfig::from_preset_with_mode(*preset, true);
+            assert!(dark_cfg.dark_mode);
+            assert_eq!(dark_cfg.panel_c32(), Color32::from_rgb(24, 28, 36));
+            let json = serde_json::to_string(&dark_cfg).unwrap();
+            let parsed: ThemeConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed.preset, *preset);
+            assert!(parsed.dark_mode);
+            assert_eq!(parsed.primary_color, cfg.primary_color);
+        }
+
+        // Verify distinct brand colors for FrappeBooks, ZohoBooks, QuickBooks, Odoo
+        let frappe = ThemeConfig::from_preset(ThemePreset::FrappeBooks);
+        let zoho = ThemeConfig::from_preset(ThemePreset::ZohoBooks);
+        let qb = ThemeConfig::from_preset(ThemePreset::QuickBooks);
+        let odoo = ThemeConfig::from_preset(ThemePreset::Odoo);
+        assert_ne!(frappe.primary_color, qb.primary_color);
+        assert_ne!(zoho.primary_color, odoo.primary_color);
+        assert_eq!(odoo.shortcut_bar_position, SidebarPosition::Top);
+        assert!(odoo.swap_menu_columns);
+    }
+}

@@ -838,6 +838,7 @@ pub fn create_default_workspace() -> WorkspaceData {
         }],
         shortcuts: default_shortcuts(),
         default_export_dir: String::new(),
+        theme: crate::theme_engine::ThemeConfig::default(),
     }
 }
 
