@@ -17,18 +17,43 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
       - name: Build Windows Release (.exe)
-        run: cargo build --release
-      - name: Package Windows .exe
+        run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: Package & Sign Windows .exe
         shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          $ver = "${{ github.event.inputs.version || '0.0.1-alpha' }}"
+          $ver = "${{ github.event.inputs.version || '0.0.5-alpha' }}"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target/release/tcraft.exe "dist/TCraft-$ver-windows-x86_64.exe"
+          $exePath = "dist/TCraft-$ver-windows-x86_64.exe"
+          Copy-Item target/x86_64-pc-windows-msvc/release/tcraft.exe $exePath
+
+          if ($env:WINDOWS_CERT_PFX_BASE64 -and $env:WINDOWS_CERT_PASSWORD) {
+            $pfxPath = "$env:RUNNER_TEMP\codesign.pfx"
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) { throw "signtool.exe not found" }
+            & $signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD $exePath
+            Remove-Item $pfxPath -Force
+          } else {
+            Write-Warning "WINDOWS_CERT_PFX_BASE64 / WINDOWS_CERT_PASSWORD not set; skipping Authenticode signing."
+          }
+
+          Compress-Archive -Path $exePath -DestinationPath "dist/TCraft-$ver-windows-x86_64.zip" -Force
+          $hash = (Get-FileHash $exePath -Algorithm SHA256).Hash.ToLower()
+          "$hash  TCraft-$ver-windows-x86_64.exe" | Out-File -Encoding ascii "dist/SHA256SUMS-windows.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: tcraft-windows-exe
-          path: dist/*.exe
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/SHA256SUMS-windows.txt
 
   build-macos:
     runs-on: macos-latest
