@@ -2,7 +2,7 @@
 
 A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, Indian GST, banking, UPI QR, visual analytics, and multi-template PDF invoicing application built with `eframe` / `egui` and backed by SQLite.
 
-[![Version](https://img.shields.io/badge/Version-0.0.5--alpha-blue.svg)](releases/0.0.5-alpha)
+[![Version](https://img.shields.io/badge/Version-0.0.6--alpha-blue.svg)](releases/0.0.6-alpha)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Changelog](https://img.shields.io/badge/Changelog-CHANGELOG.md-brightgreen.svg)](CHANGELOG.md)
@@ -61,7 +61,8 @@ A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, In
 - **Theme & Rearrangeable Layout Engine (`theme_engine.rs`)**: Switch between **TCraft Classic**, **Frappe Books**, **TCraft-Z**, **TCraft-Q**, and **TCraft-O** (each with Light & Dark modes), and rearrange panels, Gateway sections, KPI tiles, and colors in **Company Settings → `🎨 Theme & Layout Studio`**.
 - **Help Center, Ind AS & CA Practice Guide (`help_guide.rs`, `F1`)**: Built-in searchable reference covering all app features, Ind AS 1/2/7/109/115/19 accounting procedures, and CA/ICAI workflows (Form 3CD, Sec 40A(3), Sec 43B(h), SA 520, GST audit).
 - **Built-in MCP Server (`mcp.rs`)**: Start/Stop in-app HTTP MCP server (`:8788/mcp`) or `tcraft --mcp` stdio JSON-RPC 2.0 with 11 AI tools.
-- **Lean 4 Mathematical Spec & 35 Automated Tests (`proofs/TCraftInvariants.lean`, `test_md_suite.rs`, `ind_as_verification.rs`)**: Formal Lean 4 theorem definitions and 35 passing unit tests covering Ind AS, GST, Ratio Analysis, Bill-wise installments/advances, Cheque Book leaf partitions, SmartFind, Theme Engine, Axum API, and SQLite persistence.
+- **ERP Compliance & Logistics (`erp_extensions.rs`, `logistics.rs`)**: TDS/TCS deduction engine (`194C`, `194J`, `194H`, `194I`, `194Q`, `206C(1H)`), Budgets & variance, Cost Centres, Interest calculation, POS mode, FY Split, Lorry Receipts (LR), Trip profitability, Batch/Expiry tracking, and Multi-Currency Forex gain/loss.
+- **Lean 4 Mathematical Spec & 37 Automated Tests (`proofs/TCraftInvariants.lean`, `test_md_suite.rs`, `ind_as_verification.rs`)**: Formal Lean 4 theorem definitions and 37 passing unit tests covering Ind AS, GST, Ratio Analysis, Bill-wise installments/advances, Cheque Book leaf partitions, ERP Compliance, Logistics, SmartFind, Theme Engine, Axum API, and SQLite persistence.
 
 ---
 
@@ -80,9 +81,9 @@ app/
 ├── assets/
 │   ├── icon.png                    # 1024×1024 transparent TCraft app icon
 │   └── icon_512.png                # 512×512 embedded window/dock icon
-├── releases/0.0.5-alpha/
-│   ├── TCraft-0.0.5-alpha-macOS.dmg
-│   ├── TCraft-0.0.5-alpha-windows-x86_64.exe
+├── releases/0.0.6-alpha/
+│   ├── TCraft-0.0.6-alpha-macOS.dmg
+│   ├── TCraft-0.0.6-alpha-windows-x86_64.exe
 │   └── source.zip
 ├── proofs/
 │   └── TCraftInvariants.lean       # Formal Lean 4 mathematical invariant specification
@@ -101,6 +102,8 @@ app/
     ├── smart_find.rs               # Trigram & inverted-index fuzzy search (Alt+G)
     ├── theme_engine.rs             # Multi-theme (Light/Dark) & rearrangeable layout engine
     ├── brs.rs                      # Bank Reconciliation Statement & CSV auto-reconcile
+    ├── erp_extensions.rs           # TDS/TCS, Budgets, Cost Centres, Interest & FY Split
+    ├── logistics.rs                # Lorry Receipts (LR), Trip profitability, Batches & Multi-Currency
     ├── audit.rs                    # Ind AS audit checks & working papers PDF export
     ├── calculator.rs               # Accounting expression & percentage evaluator
     ├── xml_exchange.rs             # TCraft XML ledger import & export
@@ -124,7 +127,7 @@ app/
 
 ### Build, Test & Run
 ```bash
-# Run all 35 unit & verification tests
+# Run all 37 unit & verification tests
 cargo test
 
 # Build release binary

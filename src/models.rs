@@ -113,6 +113,209 @@ pub struct Company {
     pub edit_logs: Vec<EditLogEntry>,
     #[serde(default)]
     pub portals: PortalSettings,
+    #[serde(default)]
+    pub budgets: Vec<BudgetEntry>,
+    #[serde(default)]
+    pub tds_tcs_entries: Vec<TdsTcsEntry>,
+    #[serde(default)]
+    pub stock_batches: Vec<StockBatch>,
+    #[serde(default)]
+    pub reorder_levels: std::collections::HashMap<String, f64>,
+    #[serde(default)]
+    pub attendance: Vec<AttendanceRecord>,
+    #[serde(default)]
+    pub users: Vec<AppUser>,
+    #[serde(default)]
+    pub branches: Vec<BranchOffice>,
+    #[serde(default)]
+    pub vehicles: Vec<VehicleMaster>,
+    #[serde(default)]
+    pub lorry_receipts: Vec<LorryReceipt>,
+    #[serde(default)]
+    pub trips: Vec<TripDispatch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BudgetEntry {
+    pub id: String,
+    pub name: String,
+    pub target_ledger_or_group: String,
+    pub period: String,
+    pub budgeted_amount: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TdsTcsEntry {
+    pub id: String,
+    pub date: String,
+    pub party_name: String,
+    pub pan: String,
+    pub section: String,
+    pub nature: String,
+    pub gross_amount: f64,
+    pub rate_pct: f64,
+    pub tax_amount: f64,
+    pub is_tcs: bool,
+    pub settled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockBatch {
+    pub id: String,
+    pub stock_item_id: String,
+    pub batch_no: String,
+    pub godown: String,
+    pub qty: f64,
+    pub mfg_date: String,
+    pub expiry_date: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttendanceRecord {
+    pub id: String,
+    pub employee_id: String,
+    pub month: String, // YYYY-MM
+    pub days_present: f64,
+    pub overtime_hours: f64,
+    pub advance_recovery: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UserRole {
+    Admin,
+    Accountant,
+    Auditor,
+    LogisticsOperator,
+    Viewer,
+}
+
+impl UserRole {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Admin => "Administrator",
+            Self::Accountant => "Accountant",
+            Self::Auditor => "Auditor (Read-Only)",
+            Self::LogisticsOperator => "Logistics Operator",
+            Self::Viewer => "Viewer",
+        }
+    }
+    #[allow(dead_code)]
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Admin,
+            Self::Accountant,
+            Self::Auditor,
+            Self::LogisticsOperator,
+            Self::Viewer,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppUser {
+    pub id: String,
+    pub username: String,
+    pub role: UserRole,
+    pub can_create_vouchers: bool,
+    pub can_alter_vouchers: bool,
+    pub can_view_reports: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BranchOffice {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub city: String,
+    pub state_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VehicleMaster {
+    pub id: String,
+    pub reg_no: String,
+    pub owner_name: String,
+    pub driver_name: String,
+    pub driver_phone: String,
+    pub capacity_tons: f64,
+    pub is_owned: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LrStatus {
+    #[default]
+    Booked,
+    InTransit,
+    Delivered,
+    Returned,
+    Cancelled,
+}
+
+impl LrStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Booked => "Booked",
+            Self::InTransit => "In Transit",
+            Self::Delivered => "Delivered (POD)",
+            Self::Returned => "Returned",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+    #[allow(dead_code)]
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Booked,
+            Self::InTransit,
+            Self::Delivered,
+            Self::Returned,
+            Self::Cancelled,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LorryReceipt {
+    pub id: String,
+    pub lr_number: String,
+    pub date: String,
+    pub branch_code: String,
+    pub consignor: String,
+    pub consignee: String,
+    pub billing_party_id: String,
+    pub from_station: String,
+    pub to_station: String,
+    pub packages: u32,
+    pub goods_desc: String,
+    pub actual_weight: f64,
+    pub charged_weight: f64,
+    pub freight_amount: f64,
+    pub hamali_loading: f64,
+    pub other_charges: f64,
+    pub total_freight: f64,
+    pub vehicle_id: String,
+    pub eway_bill_no: String,
+    pub status: LrStatus,
+    pub pod_ref: String,
+    pub shortage_damage_note: String,
+    pub billed_voucher_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TripDispatch {
+    pub id: String,
+    pub trip_no: String,
+    pub date: String,
+    pub vehicle_id: String,
+    pub branch_code: String,
+    pub route: String,
+    pub lr_ids: Vec<String>,
+    pub hire_payable: f64,
+    pub diesel_expense: f64,
+    pub toll_parking: f64,
+    pub loading_unloading: f64,
+    pub advance_paid: f64,
+    pub settled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,6 +401,7 @@ impl GstRegistrationType {
             Self::Sez => "SEZ Unit / Developer",
         }
     }
+    #[allow(dead_code)]
     pub fn all() -> &'static [Self] {
         &[Self::Regular, Self::Composition, Self::Unregistered, Self::Sez]
     }
@@ -210,7 +414,8 @@ pub struct CompanySecurity {
     pub vault_password_hint: String,
     pub user_access_control: bool,
     pub admin_username: String,
-    pub tally_audit: bool,
+    #[serde(alias = "tally_audit")]
+    pub tcraft_audit: bool,
     #[serde(default)]
     pub vault_password_hash: String,
     #[serde(default)]
@@ -245,6 +450,7 @@ impl BankTransactionType {
             Self::Cash => "Cash",
         }
     }
+    #[allow(dead_code)]
     pub fn all() -> &'static [Self] {
         &[Self::Cheque, Self::Atm, Self::Card, Self::EFundTransfer, Self::Cash]
     }
@@ -285,6 +491,7 @@ impl BankAccountType {
             Self::Overdraft => "Overdraft / CC",
         }
     }
+    #[allow(dead_code)]
     pub fn all() -> &'static [Self] {
         &[Self::Current, Self::Savings, Self::Overdraft]
     }
@@ -311,6 +518,7 @@ impl InvoiceTemplate {
             Self::TallyServicesInvoice => "Tcraft Services Tax Invoice (Blue & Cream)",
         }
     }
+    #[allow(dead_code)]
     pub fn all() -> &'static [Self] {
         &[
             Self::ClassicTaxInvoice,
@@ -417,6 +625,7 @@ impl Taxability {
             Self::NonGst => "Non-GST",
         }
     }
+    #[allow(dead_code)]
     pub fn all() -> &'static [Self] {
         &[Self::Taxable, Self::Exempt, Self::NilRated, Self::NonGst]
     }
@@ -565,6 +774,7 @@ impl VoucherType {
         }
     }
 
+    #[allow(dead_code)]
     pub fn all() -> &'static [Self] {
         &[
             Self::Contra,
@@ -663,6 +873,7 @@ impl BillReferenceType {
         }
     }
 
+    #[allow(dead_code)]
     pub fn all() -> &'static [Self] {
         &[Self::NewRef, Self::AgstRef, Self::Advance, Self::OnAccount]
     }

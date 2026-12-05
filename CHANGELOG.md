@@ -2,6 +2,19 @@
 
 All notable changes to **TCraft** are documented in this file.
 
+## [0.0.6-alpha] - 2026-12-05
+
+### Added
+- **ERP Compliance Suite (`erp_extensions.rs`, `ui.rs`)**: Added **TDS & TCS** deduction engine (Sections `194C`, `194J`, `194H`, `194I`, `194Q`, `206C(1H)`), **Budgets & Variance Analysis**, **Cost Centre** allocations, **Interest Calculation**, **POS** mode, and **Financial Year Split** (`Screen::ErpCompliance`).
+- **Logistics, Batches & Multi-Currency (`logistics.rs`, `ui.rs`)**: Added Lorry Receipt (LR) / Consignment tracking, Trip profitability & auto-invoice conversion, Batch/Expiry inventory tracking, and Multi-Currency Forex gain/loss computation (`Screen::LogisticsErp`).
+- **Expanded Verification Suite**: Added unit tests for ERP extensions and Logistics ERP, bringing the suite to **37 passing tests**.
+
+### Changed
+- **Compact Top Menu Bar & Legible GSTIN Badge (`ui.rs`)**: Reorganized top menus into `Company`, `Vouchers`, `Compliance`, `ERP`, and `Tools` with tighter spacing, compact `🔍 Go To`, `❓ Help`, and `🎨` theme controls, and a high-contrast monospace `GSTIN: <number> (<state>)` badge next to the company switcher.
+- **Branding Audit**: Verified zero `TallyPrime` references across source code and documentation.
+
+---
+
 ## [0.0.5-alpha] - 2026-12-05
 
 ### Added

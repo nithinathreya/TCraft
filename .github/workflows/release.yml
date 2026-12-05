@@ -9,7 +9,7 @@ on:
       version:
         description: 'Release version label'
         required: true
-        default: '0.0.5-alpha'
+        default: '0.0.6-alpha'
 
 jobs:
   build-windows:
@@ -27,7 +27,7 @@ jobs:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          $ver = "${{ github.event.inputs.version || '0.0.5-alpha' }}"
+          $ver = "${{ github.event.inputs.version || '0.0.6-alpha' }}"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $exePath = "dist/TCraft-$ver-windows-x86_64.exe"
           Copy-Item target/x86_64-pc-windows-msvc/release/tcraft.exe $exePath
@@ -65,7 +65,7 @@ jobs:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
         run: |
-          VER="${{ github.event.inputs.version || '0.0.5-alpha' }}"
+          VER="${{ github.event.inputs.version || '0.0.6-alpha' }}"
           cargo build --release
           rm -rf stage dist
           mkdir -p stage/TCraft.app/Contents/MacOS stage/TCraft.app/Contents/Resources dist
@@ -128,7 +128,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libgtk-3-dev fuse
       - name: Build Linux Release (.AppImage)
         run: |
-          VER="${{ github.event.inputs.version || '0.0.1-alpha' }}"
+          VER="${{ github.event.inputs.version || '0.0.6-alpha' }}"
           cargo build --release
           mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/512x512/apps dist
           cp target/release/tcraft AppDir/usr/bin/tcraft

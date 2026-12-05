@@ -8,10 +8,12 @@ mod bill_allocation;
 mod brs;
 mod calculator;
 mod charts;
+mod erp_extensions;
 mod excel_export;
 mod gst;
 mod gst_ims;
 mod help_guide;
+mod logistics;
 mod mcp;
 mod models;
 mod pdf_export;
@@ -41,14 +43,14 @@ use crate::models::{BankAccount, BankAccountType, Employee, InvoiceTemplate, Vou
 use crate::pdf_export::export_invoice_pdf;
 use crate::pdf_import::{convert_parsed_invoice_to_journal, parse_pdf_invoice_file};
 use crate::sample_data::{create_blank_company, create_default_workspace, load_workspace};
-use crate::ui::{Screen, TallyApp};
+use crate::ui::{Screen, TCraftApp};
 use crate::upi::{build_upi_uri, generate_qr_bitmap};
 use eframe::egui;
 use serde::Serialize;
 use std::path::PathBuf;
 
 struct EframeApp {
-    inner: TallyApp,
+    inner: TCraftApp,
     screenshot_path: Option<PathBuf>,
     frame_count: u32,
     screenshot_requested: bool,
@@ -123,7 +125,7 @@ fn run_self_test(out_path: &PathBuf) -> Result<(), String> {
     let multi_ok = ws.companies.len() >= 3 && ws.active_company_id == "comp_3";
     ws.active_company_id = "comp_1".into();
 
-    let mut app = TallyApp::new(ws);
+    let mut app = TCraftApp::new(ws);
 
     // Core step: "move" (navigating across app screens & switching companies)
     let start_screen = app.screen;
@@ -420,7 +422,7 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(move |_cc| {
             Ok(Box::new(EframeApp {
-                inner: TallyApp::new(ws),
+                inner: TCraftApp::new(ws),
                 screenshot_path,
                 frame_count: 0,
                 screenshot_requested: false,

@@ -15,6 +15,11 @@ use crate::brs::{
 };
 use crate::calculator::format_calc_result;
 use crate::charts::{build_analytics_dashboard, draw_bar_chart, draw_stacked_proportion_bar, ChartBar};
+use crate::erp_extensions::{
+    compute_budget_variance, compute_cost_centre_summary, compute_overdue_interest,
+    compute_reorder_alerts, compute_tds_tcs_summary, compute_tds_tcs_tax, split_company_at_fy,
+    verify_and_repair_company_data,
+};
 use crate::excel_export::{export_audit_to_excel, export_invoices_to_excel};
 use crate::gst::{
     amount_in_indian_words, build_hsn_summary, compute_gstr1, compute_gstr3b, compute_line_gst,
@@ -23,6 +28,7 @@ use crate::gst::{
 };
 use crate::gst_ims::{enqueue_ims_job, list_ims_jobs, spawn_ims_sync_thread, validate_portal_url};
 use crate::help_guide::{draw_help_guide_screen, HelpCategory};
+use crate::logistics::{compute_logistics_mis, convert_lr_to_sales_voucher};
 use crate::mcp::{mcp_tools_schema, spawn_mcp_server_thread, McpServerHandle};
 use crate::models::*;
 use crate::pdf_export::{export_financial_report_pdf, export_invoice_pdf};
@@ -76,9 +82,11 @@ pub enum Screen {
     LedgerStatement,
     AnalyticsCharts,
     HelpGuide,
+    ErpCompliance,
+    LogisticsErp,
 }
 
-pub struct TallyApp {
+pub struct TCraftApp {
     pub ws: WorkspaceData,
     pub screen: Screen,
     pub history: Vec<Screen>,
@@ -220,10 +228,45 @@ pub struct TallyApp {
     pub voucher_rate_inclusive: bool,
     pub cheque_book_from: String,
     pub cheque_book_to: String,
+    // ERP Compliance & Logistics UI state
+    pub erp_tab: usize,
+    pub logistics_tab: usize,
+    pub tds_party: String,
+    pub tds_pan: String,
+    pub tds_section: String,
+    pub tds_gross: String,
+    pub tds_rate: String,
+    pub tds_is_tcs: bool,
+    pub budget_name: String,
+    pub budget_target: String,
+    pub budget_amount: String,
+    pub interest_rate_pct: String,
+    pub new_fy_date: String,
+    pub user_new_name: String,
+    pub user_new_role: UserRole,
+    pub lr_no: String,
+    pub lr_consignor: String,
+    pub lr_consignee: String,
+    pub lr_from: String,
+    pub lr_to: String,
+    pub lr_pkgs: String,
+    pub lr_weight: String,
+    pub lr_freight: String,
+    pub lr_ewb: String,
+    pub veh_reg: String,
+    pub veh_owner: String,
+    pub veh_driver: String,
+    pub br_code: String,
+    pub br_name: String,
+    pub br_city: String,
+    pub trip_no: String,
+    pub trip_route: String,
+    pub trip_hire: String,
+    pub trip_diesel: String,
     pub ims_sync_rx: Option<std::sync::mpsc::Receiver<Result<(usize, usize), String>>>,
 }
 
-impl TallyApp {
+impl TCraftApp {
     pub fn new(ws: WorkspaceData) -> Self {
         let initial_export_dir = if !ws.default_export_dir.trim().is_empty() {
             ws.default_export_dir.clone()
@@ -343,6 +386,40 @@ impl TallyApp {
             voucher_rate_inclusive: false,
             cheque_book_from: "444001".into(),
             cheque_book_to: "444025".into(),
+            erp_tab: 0,
+            logistics_tab: 0,
+            tds_party: String::new(),
+            tds_pan: String::new(),
+            tds_section: "194C".into(),
+            tds_gross: "50000".into(),
+            tds_rate: "2".into(),
+            tds_is_tcs: false,
+            budget_name: String::new(),
+            budget_target: "Indirect Expenses".into(),
+            budget_amount: "100000".into(),
+            interest_rate_pct: "18".into(),
+            new_fy_date: "2027-04-01".into(),
+            user_new_name: String::new(),
+            user_new_role: UserRole::Accountant,
+            lr_no: "LR-001".into(),
+            lr_consignor: String::new(),
+            lr_consignee: String::new(),
+            lr_from: "Hyderabad".into(),
+            lr_to: "Mumbai".into(),
+            lr_pkgs: "10".into(),
+            lr_weight: "500".into(),
+            lr_freight: "12000".into(),
+            lr_ewb: String::new(),
+            veh_reg: String::new(),
+            veh_owner: String::new(),
+            veh_driver: String::new(),
+            br_code: "HYD".into(),
+            br_name: "Hyderabad Hub".into(),
+            br_city: "Hyderabad".into(),
+            trip_no: "TRIP-01".into(),
+            trip_route: "Hyderabad -> Mumbai".into(),
+            trip_hire: "8000".into(),
+            trip_diesel: "2500".into(),
             ims_sync_rx: None,
         };
         app.reset_draft_voucher(VoucherType::Sales);
@@ -976,12 +1053,12 @@ impl TallyApp {
         // Main Menu Bar (Top or Bottom)
         match top_pos {
             TopBarPosition::Top => {
-                egui::TopBottomPanel::top("tally_top_bar").show(ctx, |ui| {
+                egui::TopBottomPanel::top("tcraft_top_bar").show(ctx, |ui| {
                     self.draw_top_bar(ui);
                 });
             }
             TopBarPosition::Bottom => {
-                egui::TopBottomPanel::bottom("tally_top_bar").show(ctx, |ui| {
+                egui::TopBottomPanel::bottom("tcraft_top_bar").show(ctx, |ui| {
                     self.draw_top_bar(ui);
                 });
             }
@@ -1013,10 +1090,10 @@ impl TallyApp {
             };
             match status_pos {
                 StatusBarPosition::Bottom => {
-                    egui::TopBottomPanel::bottom("tally_bottom_bar").show(ctx, |ui| draw_status(self, ui));
+                    egui::TopBottomPanel::bottom("tcraft_bottom_bar").show(ctx, |ui| draw_status(self, ui));
                 }
                 StatusBarPosition::Top => {
-                    egui::TopBottomPanel::top("tally_bottom_bar").show(ctx, |ui| draw_status(self, ui));
+                    egui::TopBottomPanel::top("tcraft_bottom_bar").show(ctx, |ui| draw_status(self, ui));
                 }
                 StatusBarPosition::Hidden => {}
             }
@@ -1025,7 +1102,7 @@ impl TallyApp {
         // Rearrangeable Shortcuts / Navigation Bar (Left, Right, Top Strip, or Hidden)
         match nav_pos {
             SidebarPosition::Left => {
-                egui::SidePanel::left("tally_nav_bar")
+                egui::SidePanel::left("tcraft_nav_bar")
                     .exact_width(172.0)
                     .resizable(false)
                     .show(ctx, |ui| {
@@ -1033,7 +1110,7 @@ impl TallyApp {
                     });
             }
             SidebarPosition::Right => {
-                egui::SidePanel::right("tally_nav_bar")
+                egui::SidePanel::right("tcraft_nav_bar")
                     .exact_width(172.0)
                     .resizable(false)
                     .show(ctx, |ui| {
@@ -1041,7 +1118,7 @@ impl TallyApp {
                     });
             }
             SidebarPosition::Top => {
-                egui::TopBottomPanel::top("tally_nav_bar_top").show(ctx, |ui| {
+                egui::TopBottomPanel::top("tcraft_nav_bar_top").show(ctx, |ui| {
                     self.draw_horizontal_shortcut_bar(ui);
                 });
             }
@@ -1087,6 +1164,8 @@ impl TallyApp {
                             muted_col,
                         );
                     }
+                    Screen::ErpCompliance => self.draw_erp_compliance(ui),
+                    Screen::LogisticsErp => self.draw_logistics_erp(ui),
                 }
             });
         });
@@ -1111,12 +1190,13 @@ impl TallyApp {
 
     fn draw_top_bar(&mut self, ui: &mut Ui) {
         let brand_col = self.ws.theme.accent_c32();
-        ui.add_space(5.0);
+        ui.add_space(2.0);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().button_padding = egui::vec2(6.0, 2.5);
             ui.label(
                 RichText::new("TCraft")
-                    .size(17.0)
+                    .size(15.5)
                     .strong()
                     .color(brand_col),
             );
@@ -1145,7 +1225,7 @@ impl TallyApp {
                 }
             });
 
-            ui.menu_button("Vouchers & PDF", |ui| {
+            ui.menu_button("Vouchers", |ui| {
                 if ui.button("📄 Invoice Preview, Templates & PDF").clicked() {
                     self.navigate(Screen::InvoicePreview);
                     ui.close_menu();
@@ -1165,9 +1245,13 @@ impl TallyApp {
                 }
             });
 
-            ui.menu_button("Compliance & Audit", |ui| {
+            ui.menu_button("Compliance", |ui| {
                 if ui.button("🇮🇳 GST Returns (GSTR-1 / GSTR-3B)").clicked() {
                     self.navigate(Screen::GstReturns);
+                    ui.close_menu();
+                }
+                if ui.button("📑 TDS, TCS, Budgets & Job Costing").clicked() {
+                    self.navigate(Screen::ErpCompliance);
                     ui.close_menu();
                 }
                 if ui.button("📋 Yearly / Quarterly Audit Prep (Ind AS)").clicked() {
@@ -1184,7 +1268,22 @@ impl TallyApp {
                 }
             });
 
-            ui.menu_button("Tools & AI", |ui| {
+            ui.menu_button("ERP", |ui| {
+                if ui.button("🚚 Logistics, Batches & Multi-Currency").clicked() {
+                    self.navigate(Screen::LogisticsErp);
+                    ui.close_menu();
+                }
+                if ui.button("📑 TDS, Budgets, Cost Centres & POS").clicked() {
+                    self.navigate(Screen::ErpCompliance);
+                    ui.close_menu();
+                }
+                if ui.button("👥 Payroll & Employees (Ctrl+F4)").clicked() {
+                    self.navigate(Screen::Payroll);
+                    ui.close_menu();
+                }
+            });
+
+            ui.menu_button("Tools", |ui| {
                 if ui.button("🤖 AI / MCP Server Setup").clicked() {
                     self.navigate(Screen::McpSetup);
                     ui.close_menu();
@@ -1210,15 +1309,32 @@ impl TallyApp {
                 }
             });
 
-            if ui.button("🔍 Go To (Alt+G)").clicked() {
+            if ui
+                .button("🔍 Go To")
+                .on_hover_text("Go To any screen or ledger (Alt+G)")
+                .clicked()
+            {
                 self.show_goto = true;
             }
-            if ui.button("❓ Help (F1)").clicked() {
+            if ui
+                .button("❓ Help")
+                .on_hover_text("Help & CA Guide (F1)")
+                .clicked()
+            {
                 self.navigate(Screen::HelpGuide);
             }
 
             let mode_icon = if self.ws.theme.dark_mode { "🌙" } else { "☀" };
-            ui.menu_button(format!("🎨 {} ({})", self.ws.theme.preset.label(), mode_icon), |ui| {
+            ui.menu_button(format!("🎨 {}", mode_icon), |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Theme: {} ({})",
+                        self.ws.theme.preset.label(),
+                        if self.ws.theme.dark_mode { "Dark" } else { "Light" }
+                    ))
+                    .small()
+                    .strong(),
+                );
                 if ui.checkbox(&mut self.ws.theme.dark_mode, "🌙 Dark Theme").changed() {
                     self.persist();
                     self.set_status(
@@ -1273,7 +1389,7 @@ impl TallyApp {
 
             if !self.api_server_url.is_empty() {
                 if ui
-                    .button(RichText::new("⏹ Stop Webhook API").color(Color32::from_rgb(220, 38, 38)))
+                    .button(RichText::new("⏹ API").color(Color32::from_rgb(220, 38, 38)))
                     .on_hover_text(format!("Stop Axum server at {}", self.api_server_url))
                     .clicked()
                 {
@@ -1282,7 +1398,7 @@ impl TallyApp {
             }
             if !self.mcp_server_url.is_empty() {
                 if ui
-                    .button(RichText::new("⏹ Stop MCP").color(Color32::from_rgb(220, 38, 38)))
+                    .button(RichText::new("⏹ MCP").color(Color32::from_rgb(220, 38, 38)))
                     .on_hover_text(format!("Stop MCP server at {}/mcp", self.mcp_server_url))
                     .clicked()
                 {
@@ -1311,11 +1427,26 @@ impl TallyApp {
                             }
                         }
                     });
-                ui.label(
-                    RichText::new(format!("GSTIN: {} ({})", gstin, state_code))
-                        .small()
-                        .color(Color32::from_rgb(100, 116, 139)),
-                );
+                let gst_text = if gstin.trim().is_empty() {
+                    format!("Unregistered ({})", state_code)
+                } else {
+                    format!("GSTIN: {} ({})", gstin.trim(), state_code)
+                };
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(gst_text)
+                            .size(12.5)
+                            .monospace()
+                            .strong()
+                            .color(ui.visuals().text_color()),
+                    )
+                    .extend(),
+                )
+                .on_hover_text(format!(
+                    "GSTIN: {} (State Code: {})",
+                    if gstin.trim().is_empty() { "Unregistered" } else { gstin.trim() },
+                    state_code
+                ));
             });
         });
         ui.add_space(5.0);
@@ -3456,7 +3587,7 @@ impl TallyApp {
             2 => {
                 let comp = self.active_company_mut();
                 ui.checkbox(&mut comp.security.edit_log_enabled, "Enable Edit Log (MCA Audit Trail)");
-                ui.checkbox(&mut comp.security.tally_audit, "Enable TCraft Audit");
+                ui.checkbox(&mut comp.security.tcraft_audit, "Enable TCraft Audit");
                 ui.checkbox(&mut comp.security.user_access_control, "Enable User Access Control");
                 ui.checkbox(&mut comp.security.vault_enabled, "Enable TCraft Vault Encryption Flag");
                 ui.horizontal(|ui| {
@@ -5225,6 +5356,8 @@ impl TallyApp {
                     ("Ratio Analysis (Alt+R)", Screen::RatioAnalysis),
                     ("Visual Analytics & Charts (Alt+V)", Screen::AnalyticsCharts),
                     ("Help & Ind AS Accounting Guide (F1)", Screen::HelpGuide),
+                    ("TDS/TCS, Budgets, Interest & Data Tools", Screen::ErpCompliance),
+                    ("Logistics ERP (LR, Trips, POD & MIS)", Screen::LogisticsErp),
                     ("Bill-wise Outstanding & Aging (Alt+O)", Screen::BillOutstanding),
                     ("Ledger Statement (Alt+S)", Screen::LedgerStatement),
                     ("Group Company Consolidation", Screen::GroupCompany),
@@ -5406,5 +5539,459 @@ impl TallyApp {
                     }
                 });
             });
+    }
+
+    fn draw_erp_compliance(&mut self, ui: &mut Ui) {
+        let card_bg = self.ws.theme.card_c32();
+        let primary_col = self.ws.theme.primary_c32();
+        ui.heading("TCraft ERP Compliance — TDS/TCS, Budgets, Interest, Stock Alerts & Data Tools");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.erp_tab, 0, "1. TDS & TCS");
+            ui.selectable_value(&mut self.erp_tab, 1, "2. Budgets & Cost Centres");
+            ui.selectable_value(&mut self.erp_tab, 2, "3. Overdue Interest");
+            ui.selectable_value(&mut self.erp_tab, 3, "4. Batches & Reorder");
+            ui.selectable_value(&mut self.erp_tab, 4, "5. Users & FY Split/Repair");
+        });
+        ui.separator();
+
+        match self.erp_tab {
+            0 => {
+                egui::Frame::group(ui.style()).fill(card_bg).inner_margin(10.0).show(ui, |ui| {
+                    ui.label(RichText::new("Record TDS / TCS Deduction (Sec 194C/194J/194H/206C)").strong().color(primary_col));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Party:");
+                        ui.add(egui::TextEdit::singleline(&mut self.tds_party).desired_width(150.0));
+                        ui.label("PAN:");
+                        ui.add(egui::TextEdit::singleline(&mut self.tds_pan).desired_width(100.0));
+                        ui.label("Section:");
+                        ui.add(egui::TextEdit::singleline(&mut self.tds_section).desired_width(70.0));
+                        ui.label("Gross ₹:");
+                        ui.add(egui::TextEdit::singleline(&mut self.tds_gross).desired_width(90.0));
+                        ui.label("Rate%:");
+                        ui.add(egui::TextEdit::singleline(&mut self.tds_rate).desired_width(50.0));
+                        ui.checkbox(&mut self.tds_is_tcs, "TCS (instead of TDS)");
+                        if ui.button("+ Add TDS/TCS Entry").clicked() {
+                            let gross = self.tds_gross.trim().parse::<f64>().unwrap_or(0.0);
+                            let base_rate = self.tds_rate.trim().parse::<f64>().unwrap_or(0.0);
+                            let (eff_rate, tax) = compute_tds_tcs_tax(gross, base_rate, &self.tds_pan, self.tds_is_tcs);
+                            let entry = TdsTcsEntry {
+                                id: format!("tds_{}", chrono::Utc::now().timestamp_millis()),
+                                date: self.active_date.clone(),
+                                party_name: self.tds_party.trim().to_string(),
+                                pan: self.tds_pan.trim().to_uppercase(),
+                                section: self.tds_section.trim().to_uppercase(),
+                                nature: if self.tds_is_tcs { "TCS".into() } else { "TDS".into() },
+                                gross_amount: gross,
+                                rate_pct: eff_rate,
+                                tax_amount: tax,
+                                is_tcs: self.tds_is_tcs,
+                                settled: false,
+                            };
+                            self.active_company_mut().tds_tcs_entries.push(entry);
+                            self.persist();
+                            self.set_status(format!("Added TDS/TCS entry (Eff. Rate {:.1}%, Tax ₹ {:.2})", eff_rate, tax), false);
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                let comp = self.active_company().clone();
+                let sum = compute_tds_tcs_summary(&comp.tds_tcs_entries);
+                ui.label(RichText::new(format!("TDS Total: ₹ {:.2} (Pending: ₹ {:.2})  |  TCS Total: ₹ {:.2} (Pending: ₹ {:.2})", sum.tds_total, sum.tds_pending, sum.tcs_total, sum.tcs_pending)).strong());
+                let mut settle_id: Option<String> = None;
+                egui::Grid::new("tds_grid").striped(true).num_columns(7).spacing([10.0, 4.0]).show(ui, |ui| {
+                    for h in ["Date", "Party", "PAN", "Sec", "Gross", "Tax", "Status"] {
+                        ui.label(RichText::new(h).strong());
+                    }
+                    ui.end_row();
+                    for e in &comp.tds_tcs_entries {
+                        ui.label(&e.date);
+                        ui.label(&e.party_name);
+                        ui.label(if e.pan.is_empty() { "MISSING (206AA)" } else { &e.pan });
+                        ui.label(format!("{} ({})", e.section, e.nature));
+                        ui.label(format!("{:.2}", e.gross_amount));
+                        ui.label(format!("{:.2} ({:.1}%)", e.tax_amount, e.rate_pct));
+                        if e.settled {
+                            ui.colored_label(Color32::from_rgb(21, 128, 61), "✔ Deposited");
+                        } else if ui.small_button("Mark Paid").clicked() {
+                            settle_id = Some(e.id.clone());
+                        }
+                        ui.end_row();
+                    }
+                });
+                if let Some(id) = settle_id {
+                    if let Some(x) = self.active_company_mut().tds_tcs_entries.iter_mut().find(|x| x.id == id) {
+                        x.settled = true;
+                    }
+                    self.persist();
+                }
+            }
+            1 => {
+                egui::Frame::group(ui.style()).fill(card_bg).inner_margin(10.0).show(ui, |ui| {
+                    ui.label(RichText::new("Add Budget (Budget vs Actual Comparison)").strong().color(primary_col));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Budget Name:");
+                        ui.add(egui::TextEdit::singleline(&mut self.budget_name).desired_width(140.0));
+                        ui.label("Target Group/Ledger:");
+                        ui.add(egui::TextEdit::singleline(&mut self.budget_target).desired_width(160.0));
+                        ui.label("Budget ₹:");
+                        ui.add(egui::TextEdit::singleline(&mut self.budget_amount).desired_width(100.0));
+                        if ui.button("+ Save Budget").clicked() && !self.budget_name.trim().is_empty() {
+                            let amt = self.budget_amount.trim().parse::<f64>().unwrap_or(0.0);
+                            let entry = BudgetEntry {
+                                id: format!("bud_{}", chrono::Utc::now().timestamp_millis()),
+                                name: self.budget_name.trim().to_string(),
+                                target_ledger_or_group: self.budget_target.trim().to_string(),
+                                period: "FY 2026-27".into(),
+                                budgeted_amount: amt,
+                            };
+                            self.active_company_mut().budgets.push(entry);
+                            self.persist();
+                            self.budget_name.clear();
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                let comp = self.active_company().clone();
+                let bvars = compute_budget_variance(&comp);
+                egui::Grid::new("bud_grid").striped(true).num_columns(6).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for h in ["Budget", "Target", "Budgeted", "Actual", "Variance", "Util %"] {
+                        ui.label(RichText::new(h).strong());
+                    }
+                    ui.end_row();
+                    for b in bvars {
+                        ui.label(&b.budget_name);
+                        ui.label(&b.target);
+                        ui.label(format!("{:.2}", b.budgeted));
+                        ui.label(format!("{:.2}", b.actual));
+                        ui.label(format!("{:.2}", b.variance));
+                        ui.label(format!("{:.1}%", b.utilization_pct));
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(RichText::new("Cost Centre Allocation Summary").strong().color(primary_col));
+                for (cc, dr, cr, net) in compute_cost_centre_summary(&comp) {
+                    ui.label(format!("• {} — Dr: ₹ {:.2} | Cr: ₹ {:.2} | Net: ₹ {:.2}", cc, dr, cr, net));
+                }
+            }
+            2 => {
+                ui.horizontal(|ui| {
+                    ui.label("Annual Interest Rate (% p.a.):");
+                    ui.add(egui::TextEdit::singleline(&mut self.interest_rate_pct).desired_width(60.0));
+                });
+                let rate = self.interest_rate_pct.trim().parse::<f64>().unwrap_or(18.0);
+                let comp = self.active_company().clone();
+                let rows = compute_overdue_interest(&comp, rate, &self.active_date);
+                egui::Grid::new("int_grid").striped(true).num_columns(6).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for h in ["Type", "Ledger", "Bill Ref", "Principal ₹", "Overdue Days", "Interest ₹"] {
+                        ui.label(RichText::new(h).strong());
+                    }
+                    ui.end_row();
+                    for r in rows {
+                        ui.label(if r.is_receivable { "Receivable" } else { "Payable" });
+                        ui.label(&r.ledger_name);
+                        ui.label(&r.bill_name);
+                        ui.label(format!("{:.2}", r.principal));
+                        ui.label(format!("{}", r.days_overdue));
+                        ui.label(format!("{:.2}", r.interest_amount));
+                        ui.end_row();
+                    }
+                });
+            }
+            3 => {
+                let comp = self.active_company().clone();
+                let alerts = compute_reorder_alerts(&comp);
+                ui.label(RichText::new(format!("Stock Reorder Alerts ({} items below threshold)", alerts.len())).strong().color(primary_col));
+                for a in alerts {
+                    ui.colored_label(Color32::from_rgb(180, 83, 9), format!("⚠ {}: Closing {:.1} < Reorder {:.1} (Shortage: {:.1})", a.item_name, a.closing_qty, a.reorder_level, a.shortage));
+                }
+                ui.separator();
+                ui.label(RichText::new("Set Reorder Level on First Stock Item").strong());
+                if let Some(it) = comp.stock_items.first() {
+                    let it_id = it.id.clone();
+                    let it_name = it.name.clone();
+                    if ui.button(format!("Set Reorder Level = 25 on {}", it_name)).clicked() {
+                        self.active_company_mut().reorder_levels.insert(it_id, 25.0);
+                        self.persist();
+                    }
+                }
+            }
+            _ => {
+                egui::Frame::group(ui.style()).fill(card_bg).inner_margin(10.0).show(ui, |ui| {
+                    ui.label(RichText::new("Role-Based Users").strong().color(primary_col));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Username:");
+                        ui.add(egui::TextEdit::singleline(&mut self.user_new_name).desired_width(140.0));
+                        egui::ComboBox::from_id_salt("u_role_cb")
+                            .selected_text(self.user_new_role.label())
+                            .show_ui(ui, |ui| {
+                                for r in UserRole::all() {
+                                    ui.selectable_value(&mut self.user_new_role, *r, r.label());
+                                }
+                            });
+                        if ui.button("+ Add User").clicked() && !self.user_new_name.trim().is_empty() {
+                            let role = self.user_new_role;
+                            let entry = AppUser {
+                                id: format!("usr_{}", chrono::Utc::now().timestamp_millis()),
+                                username: self.user_new_name.trim().to_string(),
+                                role,
+                                can_create_vouchers: !matches!(role, UserRole::Auditor | UserRole::Viewer),
+                                can_alter_vouchers: matches!(role, UserRole::Admin | UserRole::Accountant),
+                                can_view_reports: true,
+                                active: true,
+                            };
+                            self.active_company_mut().users.push(entry);
+                            self.persist();
+                            self.user_new_name.clear();
+                        }
+                    });
+                    for u in &self.active_company().users {
+                        ui.label(format!("• {} ({}) — Create: {} | Alter: {} | Reports: {}", u.username, u.role.label(), u.can_create_vouchers, u.can_alter_vouchers, u.can_view_reports));
+                    }
+                });
+                ui.add_space(8.0);
+                egui::Frame::group(ui.style()).fill(card_bg).inner_margin(10.0).show(ui, |ui| {
+                    ui.label(RichText::new("Data Verification/Repair & Financial Year Split").strong().color(primary_col));
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("🛠 Verify & Repair Company Data").clicked() {
+                            let rep = verify_and_repair_company_data(self.active_company_mut());
+                            self.persist();
+                            self.set_status(format!("Data Check: clean={} | repaired orphans={} | unbalanced={}", rep.is_clean, rep.orphan_entries_repaired, rep.unbalanced_vouchers.len()), !rep.is_clean);
+                        }
+                        ui.label("New FY Start:");
+                        ui.add(egui::TextEdit::singleline(&mut self.new_fy_date).desired_width(100.0));
+                        if ui.button("📅 Split Company at New FY").clicked() {
+                            let next_co = split_company_at_fy(self.active_company(), self.new_fy_date.trim());
+                            let nid = next_co.id.clone();
+                            let nname = next_co.name.clone();
+                            self.ws.companies.push(next_co);
+                            self.ws.active_company_id = nid;
+                            self.persist();
+                            self.set_status(format!("Created split FY company '{}'", nname), false);
+                        }
+                    });
+                });
+            }
+        }
+    }
+
+    fn draw_logistics_erp(&mut self, ui: &mut Ui) {
+        let card_bg = self.ws.theme.card_c32();
+        let primary_col = self.ws.theme.primary_c32();
+        ui.heading("TCraft Transport & Logistics ERP — LR Booking, Trips, POD & MIS");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.logistics_tab, 0, "1. LR Booking & POD");
+            ui.selectable_value(&mut self.logistics_tab, 1, "2. Truck Trips & Dispatch");
+            ui.selectable_value(&mut self.logistics_tab, 2, "3. Branches & Vehicles");
+            ui.selectable_value(&mut self.logistics_tab, 3, "4. Logistics MIS Dashboard");
+        });
+        ui.separator();
+
+        match self.logistics_tab {
+            0 => {
+                egui::Frame::group(ui.style()).fill(card_bg).inner_margin(10.0).show(ui, |ui| {
+                    ui.label(RichText::new("Book New Lorry Receipt (LR)").strong().color(primary_col));
+                    egui::Grid::new("lr_form_grid").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {
+                        ui.label("LR Number:"); ui.text_edit_singleline(&mut self.lr_no);
+                        ui.label("Branch:"); ui.text_edit_singleline(&mut self.br_code);
+                        ui.end_row();
+                        ui.label("Consignor:"); ui.text_edit_singleline(&mut self.lr_consignor);
+                        ui.label("Consignee:"); ui.text_edit_singleline(&mut self.lr_consignee);
+                        ui.end_row();
+                        ui.label("From Station:"); ui.text_edit_singleline(&mut self.lr_from);
+                        ui.label("To Station:"); ui.text_edit_singleline(&mut self.lr_to);
+                        ui.end_row();
+                        ui.label("Packages:"); ui.text_edit_singleline(&mut self.lr_pkgs);
+                        ui.label("Weight (kg):"); ui.text_edit_singleline(&mut self.lr_weight);
+                        ui.end_row();
+                        ui.label("Freight ₹:"); ui.text_edit_singleline(&mut self.lr_freight);
+                        ui.label("E-Way Bill #:"); ui.text_edit_singleline(&mut self.lr_ewb);
+                        ui.end_row();
+                    });
+                    if ui.button("+ Book LR").clicked() && !self.lr_no.trim().is_empty() {
+                        let freight = self.lr_freight.trim().parse::<f64>().unwrap_or(0.0);
+                        let entry = LorryReceipt {
+                            id: format!("lr_{}", chrono::Utc::now().timestamp_millis()),
+                            lr_number: self.lr_no.trim().to_string(),
+                            date: self.active_date.clone(),
+                            branch_code: self.br_code.trim().to_string(),
+                            consignor: self.lr_consignor.trim().to_string(),
+                            consignee: self.lr_consignee.trim().to_string(),
+                            billing_party_id: String::new(),
+                            from_station: self.lr_from.trim().to_string(),
+                            to_station: self.lr_to.trim().to_string(),
+                            packages: self.lr_pkgs.trim().parse().unwrap_or(1),
+                            goods_desc: "General Freight".into(),
+                            actual_weight: self.lr_weight.trim().parse().unwrap_or(0.0),
+                            charged_weight: self.lr_weight.trim().parse().unwrap_or(0.0),
+                            freight_amount: freight,
+                            hamali_loading: 0.0,
+                            other_charges: 0.0,
+                            total_freight: freight,
+                            vehicle_id: String::new(),
+                            eway_bill_no: self.lr_ewb.trim().to_string(),
+                            status: LrStatus::Booked,
+                            pod_ref: String::new(),
+                            shortage_damage_note: String::new(),
+                            billed_voucher_id: None,
+                        };
+                        self.active_company_mut().lorry_receipts.push(entry);
+                        self.persist();
+                        self.set_status("Booked Lorry Receipt", false);
+                    }
+                });
+                ui.add_space(6.0);
+                let comp = self.active_company().clone();
+                let mut mark_delivered: Option<String> = None;
+                let mut bill_lr: Option<String> = None;
+                egui::Grid::new("lr_tbl").striped(true).num_columns(7).spacing([10.0, 4.0]).show(ui, |ui| {
+                    for h in ["LR #", "Route", "Consignor -> Consignee", "Freight ₹", "Status", "POD", "Billing"] {
+                        ui.label(RichText::new(h).strong());
+                    }
+                    ui.end_row();
+                    for lr in &comp.lorry_receipts {
+                        ui.label(&lr.lr_number);
+                        ui.label(format!("{} -> {}", lr.from_station, lr.to_station));
+                        ui.label(format!("{} -> {}", lr.consignor, lr.consignee));
+                        ui.label(format!("{:.2}", lr.total_freight));
+                        ui.label(lr.status.label());
+                        if lr.status != LrStatus::Delivered {
+                            if ui.small_button("Mark Delivered").clicked() {
+                                mark_delivered = Some(lr.id.clone());
+                            }
+                        } else {
+                            ui.label(&lr.pod_ref);
+                        }
+                        if lr.billed_voucher_id.is_some() {
+                            ui.colored_label(Color32::from_rgb(21, 128, 61), "✔ Billed");
+                        } else if ui.small_button("Bill -> F8 Sales").clicked() {
+                            bill_lr = Some(lr.id.clone());
+                        }
+                        ui.end_row();
+                    }
+                });
+                if let Some(id) = mark_delivered {
+                    if let Some(lr) = self.active_company_mut().lorry_receipts.iter_mut().find(|x| x.id == id) {
+                        lr.status = LrStatus::Delivered;
+                        lr.pod_ref = format!("POD-{}", lr.lr_number);
+                    }
+                    self.persist();
+                }
+                if let Some(id) = bill_lr {
+                    match convert_lr_to_sales_voucher(self.active_company_mut(), &id) {
+                        Ok(vno) => {
+                            self.persist();
+                            self.set_status(format!("Converted LR to Sales Voucher {}", vno), false);
+                        }
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+            }
+            1 => {
+                egui::Frame::group(ui.style()).fill(card_bg).inner_margin(10.0).show(ui, |ui| {
+                    ui.label(RichText::new("Dispatch Trip & Cost Tracking").strong().color(primary_col));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Trip #:"); ui.add(egui::TextEdit::singleline(&mut self.trip_no).desired_width(90.0));
+                        ui.label("Route:"); ui.add(egui::TextEdit::singleline(&mut self.trip_route).desired_width(150.0));
+                        ui.label("Hire ₹:"); ui.add(egui::TextEdit::singleline(&mut self.trip_hire).desired_width(80.0));
+                        ui.label("Diesel ₹:"); ui.add(egui::TextEdit::singleline(&mut self.trip_diesel).desired_width(80.0));
+                        if ui.button("+ Create Trip").clicked() {
+                            let lr_ids: Vec<String> = self.active_company().lorry_receipts.iter().map(|l| l.id.clone()).collect();
+                            let entry = TripDispatch {
+                                id: format!("tr_{}", chrono::Utc::now().timestamp_millis()),
+                                trip_no: self.trip_no.trim().to_string(),
+                                date: self.active_date.clone(),
+                                vehicle_id: self.active_company().vehicles.first().map(|v| v.id.clone()).unwrap_or_default(),
+                                branch_code: self.br_code.trim().to_string(),
+                                route: self.trip_route.trim().to_string(),
+                                lr_ids,
+                                hire_payable: self.trip_hire.trim().parse().unwrap_or(0.0),
+                                diesel_expense: self.trip_diesel.trim().parse().unwrap_or(0.0),
+                                toll_parking: 0.0,
+                                loading_unloading: 0.0,
+                                advance_paid: 0.0,
+                                settled: false,
+                            };
+                            self.active_company_mut().trips.push(entry);
+                            self.persist();
+                            self.set_status("Created Trip Dispatch", false);
+                        }
+                    });
+                });
+                let mis = compute_logistics_mis(self.active_company());
+                for tp in mis.trip_profits {
+                    ui.label(format!("• {} ({}) | Revenue: ₹ {:.2} | Cost: ₹ {:.2} | Net Profit: ₹ {:.2}", tp.trip_no, tp.route, tp.lr_revenue, tp.total_cost, tp.net_profit));
+                }
+            }
+            2 => {
+                ui.columns(2, |cols| {
+                    egui::Frame::group(cols[0].style()).fill(card_bg).inner_margin(10.0).show(&mut cols[0], |ui| {
+                        ui.label(RichText::new("Branches").strong().color(primary_col));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut self.br_code).desired_width(60.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.br_name).desired_width(120.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.br_city).desired_width(100.0));
+                            if ui.button("+ Add Branch").clicked() {
+                                let entry = BranchOffice {
+                                    id: format!("br_{}", chrono::Utc::now().timestamp_millis()),
+                                    code: self.br_code.trim().to_string(),
+                                    name: self.br_name.trim().to_string(),
+                                    city: self.br_city.trim().to_string(),
+                                    state_code: "36".into(),
+                                };
+                                self.active_company_mut().branches.push(entry);
+                                self.persist();
+                            }
+                        });
+                        for b in &self.active_company().branches {
+                            ui.label(format!("• [{}] {} ({})", b.code, b.name, b.city));
+                        }
+                    });
+                    egui::Frame::group(cols[1].style()).fill(card_bg).inner_margin(10.0).show(&mut cols[1], |ui| {
+                        ui.label(RichText::new("Vehicles / Trucks").strong().color(primary_col));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut self.veh_reg).desired_width(100.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.veh_owner).desired_width(100.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.veh_driver).desired_width(100.0));
+                            if ui.button("+ Add Vehicle").clicked() && !self.veh_reg.trim().is_empty() {
+                                let entry = VehicleMaster {
+                                    id: format!("veh_{}", chrono::Utc::now().timestamp_millis()),
+                                    reg_no: self.veh_reg.trim().to_uppercase(),
+                                    owner_name: self.veh_owner.trim().to_string(),
+                                    driver_name: self.veh_driver.trim().to_string(),
+                                    driver_phone: String::new(),
+                                    capacity_tons: 16.0,
+                                    is_owned: false,
+                                };
+                                self.active_company_mut().vehicles.push(entry);
+                                self.persist();
+                                self.veh_reg.clear();
+                            }
+                        });
+                        for v in &self.active_company().vehicles {
+                            ui.label(format!("• {} — Owner: {} | Driver: {}", v.reg_no, v.owner_name, v.driver_name));
+                        }
+                    });
+                });
+            }
+            _ => {
+                let mis = compute_logistics_mis(self.active_company());
+                ui.columns(4, |cols| {
+                    Self::kpi_card(&mut cols[0], "Total LRs", format!("{}", mis.total_lrs), primary_col);
+                    Self::kpi_card(&mut cols[1], "Delivered (POD)", format!("{}", mis.delivered_count), Color32::from_rgb(21, 128, 61));
+                    Self::kpi_card(&mut cols[2], "Unbilled LRs", format!("{}", mis.unbilled_lr_count), Color32::from_rgb(180, 83, 9));
+                    Self::kpi_card(&mut cols[3], "Freight Revenue", format!("₹ {:.2}", mis.total_freight_revenue), Color32::from_rgb(30, 64, 175));
+                });
+                ui.add_space(8.0);
+                ui.label(RichText::new("Branch-wise Revenue").strong());
+                for (b, rev) in mis.branch_revenue {
+                    ui.label(format!("• {}: ₹ {:.2}", b, rev));
+                }
+                ui.label(RichText::new("Route-wise Revenue").strong());
+                for (rt, rev) in mis.route_revenue {
+                    ui.label(format!("• {}: ₹ {:.2}", rt, rev));
+                }
+            }
+        }
     }
 }
