@@ -137,6 +137,8 @@ fn make_voucher(
         reconciled_date: None,
         bank_ref: String::new(),
         bill_allocations: Vec::new(),
+        bank_tx_type: crate::models::BankTransactionType::Cheque,
+        round_off: 0.0,
     }
 }
 

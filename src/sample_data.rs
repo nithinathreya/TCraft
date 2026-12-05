@@ -83,6 +83,8 @@ pub fn create_blank_company(id: &str, name: &str, state: &str, state_code: &str,
             user_access_control: false,
             admin_username: "admin".to_string(),
             tally_audit: true,
+            vault_password_hash: String::new(),
+            admin_password_hash: String::new(),
         },
         bank_accounts: Vec::new(),
         default_invoice_template: InvoiceTemplate::ClassicTaxInvoice,
@@ -356,6 +358,7 @@ pub fn create_default_workspace() -> WorkspaceData {
         cheque_printing_enabled: true,
         opening_balance: 450_000.0,
         portal_url: "https://netbanking.hdfcbank.com".into(),
+        cheque_books: Vec::new(),
     });
 
     c1.ledgers.retain(|l| l.id != "l_blank_capital");
@@ -604,6 +607,8 @@ pub fn create_default_workspace() -> WorkspaceData {
         reconciled_date: None,
         bank_ref: String::new(),
         bill_allocations: Vec::new(),
+        bank_tx_type: crate::models::BankTransactionType::Cheque,
+        round_off: 0.0,
     };
 
     let (irn2, ack2) = generate_mock_irn("27AABCS1429B1Z5", "INV/26-27/002", "2026-11-15");
@@ -661,6 +666,8 @@ pub fn create_default_workspace() -> WorkspaceData {
         reconciled_date: None,
         bank_ref: String::new(),
         bill_allocations: Vec::new(),
+        bank_tx_type: crate::models::BankTransactionType::Cheque,
+        round_off: 0.0,
     };
 
     let v3 = Voucher {
@@ -718,6 +725,8 @@ pub fn create_default_workspace() -> WorkspaceData {
         reconciled_date: None,
         bank_ref: String::new(),
         bill_allocations: Vec::new(),
+        bank_tx_type: crate::models::BankTransactionType::Cheque,
+        round_off: 0.0,
     };
 
     let v4 = Voucher {
@@ -755,6 +764,8 @@ pub fn create_default_workspace() -> WorkspaceData {
         reconciled_date: Some("2026-11-19".into()),
         bank_ref: "HDFC-NEFT-998123".into(),
         bill_allocations: Vec::new(),
+        bank_tx_type: crate::models::BankTransactionType::Cheque,
+        round_off: 0.0,
     };
 
     let v5 = Voucher {
@@ -792,6 +803,8 @@ pub fn create_default_workspace() -> WorkspaceData {
         reconciled_date: None,
         bank_ref: String::new(),
         bill_allocations: Vec::new(),
+        bank_tx_type: crate::models::BankTransactionType::Cheque,
+        round_off: 0.0,
     };
 
     c1.vouchers = vec![v1, v2, v3, v4, v5];
@@ -826,6 +839,7 @@ pub fn create_default_workspace() -> WorkspaceData {
         cheque_printing_enabled: true,
         opening_balance: 180_000.0,
         portal_url: "https://infinity.icicibank.com".into(),
+        cheque_books: Vec::new(),
     });
 
     WorkspaceData {

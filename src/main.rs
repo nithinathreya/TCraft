@@ -9,6 +9,7 @@ mod charts;
 mod excel_export;
 mod gst;
 mod gst_ims;
+mod help_guide;
 mod mcp;
 mod models;
 mod pdf_export;
@@ -23,6 +24,8 @@ mod xml_exchange;
 
 #[cfg(test)]
 mod ind_as_verification;
+#[cfg(test)]
+mod test_md_suite;
 
 use crate::accounting::compute_financials;
 use crate::audit::{export_audit_working_papers_pdf, run_indian_audit, AuditPeriodKind};
@@ -156,6 +159,7 @@ fn run_self_test(out_path: &PathBuf) -> Result<(), String> {
         cheque_printing_enabled: true,
         opening_balance: 50_000.0,
         portal_url: "https://retail.onlinesbi.sbi".into(),
+        cheque_books: Vec::new(),
     };
     app.active_company_mut().bank_accounts.push(bank.clone());
     let upi_uri = build_upi_uri(&bank, 160_480.0, "INV/26-27/001", "Payment");

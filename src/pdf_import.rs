@@ -329,5 +329,7 @@ pub fn convert_parsed_invoice_to_journal(
         reconciled_date: None,
         bank_ref: String::new(),
         bill_allocations: Vec::new(),
+        bank_tx_type: crate::models::BankTransactionType::Cheque,
+        round_off: 0.0,
     }
 }

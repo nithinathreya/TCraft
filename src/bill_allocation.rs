@@ -139,6 +139,7 @@ pub fn get_pending_bills_for_ledger(
     pending
 }
 
+#[allow(dead_code)]
 pub fn get_ledger_ageing_report(
     company: &Company,
     ledger_id: &str,
@@ -183,20 +184,52 @@ pub fn get_ledger_ageing_report(
     }
 }
 
-pub fn get_receivables_ageing_report(
+fn get_ageing_report_by_drcr(
     company: &Company,
     as_of_date: &str,
+    target_drcr: DrCr,
 ) -> Vec<LedgerAgeingSummary> {
     let mut reports: Vec<LedgerAgeingSummary> = company
         .ledgers
         .iter()
         .filter(|l| {
-            l.group == "Sundry Debtors"
-                || (l.maintain_bill_by_bill
-                    && crate::accounting::group_nature(company, &l.group)
-                        == crate::models::GroupNature::Assets)
+            l.maintain_bill_by_bill
+                || l.group == "Sundry Debtors"
+                || l.group == "Sundry Creditors"
         })
-        .map(|l| get_ledger_ageing_report(company, &l.id, as_of_date))
+        .map(|l| {
+            let bills: Vec<PendingBill> = get_pending_bills_for_ledger(company, &l.id, as_of_date)
+                .into_iter()
+                .filter(|b| b.pending_type == target_drcr)
+                .collect();
+            let mut b0_30 = 0.0;
+            let mut b31_60 = 0.0;
+            let mut b61_90 = 0.0;
+            let mut b90_plus = 0.0;
+            let mut total = 0.0;
+            for b in &bills {
+                total += b.pending_amount;
+                if b.days_overdue <= 30 {
+                    b0_30 += b.pending_amount;
+                } else if b.days_overdue <= 60 {
+                    b31_60 += b.pending_amount;
+                } else if b.days_overdue <= 90 {
+                    b61_90 += b.pending_amount;
+                } else {
+                    b90_plus += b.pending_amount;
+                }
+            }
+            LedgerAgeingSummary {
+                ledger_id: l.id.clone(),
+                ledger_name: l.name.clone(),
+                total_outstanding: round2(total),
+                bucket_0_to_30: round2(b0_30),
+                bucket_31_to_60: round2(b31_60),
+                bucket_61_to_90: round2(b61_90),
+                bucket_beyond_90: round2(b90_plus),
+                bills,
+            }
+        })
         .filter(|r| r.total_outstanding > 0.01)
         .collect();
     reports.sort_by(|a, b| {
@@ -207,28 +240,18 @@ pub fn get_receivables_ageing_report(
     reports
 }
 
+pub fn get_receivables_ageing_report(
+    company: &Company,
+    as_of_date: &str,
+) -> Vec<LedgerAgeingSummary> {
+    get_ageing_report_by_drcr(company, as_of_date, DrCr::Dr)
+}
+
 pub fn get_payables_ageing_report(
     company: &Company,
     as_of_date: &str,
 ) -> Vec<LedgerAgeingSummary> {
-    let mut reports: Vec<LedgerAgeingSummary> = company
-        .ledgers
-        .iter()
-        .filter(|l| {
-            l.group == "Sundry Creditors"
-                || (l.maintain_bill_by_bill
-                    && crate::accounting::group_nature(company, &l.group)
-                        == crate::models::GroupNature::Liabilities)
-        })
-        .map(|l| get_ledger_ageing_report(company, &l.id, as_of_date))
-        .filter(|r| r.total_outstanding > 0.01)
-        .collect();
-    reports.sort_by(|a, b| {
-        b.total_outstanding
-            .partial_cmp(&a.total_outstanding)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    reports
+    get_ageing_report_by_drcr(company, as_of_date, DrCr::Cr)
 }
 
 #[cfg(test)]
@@ -300,6 +323,8 @@ mod tests {
                 amount: 10000.0,
                 drcr: DrCr::Dr,
             }],
+            bank_tx_type: crate::models::BankTransactionType::Cheque,
+            round_off: 0.0,
         };
 
         let mut v2 = v1.clone();

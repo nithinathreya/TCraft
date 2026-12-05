@@ -594,6 +594,7 @@ mod tests {
             cheque_printing_enabled: true,
             opening_balance: 75000.0,
             portal_url: "https://retail.onlinesbi.sbi".into(),
+            cheque_books: Vec::new(),
         });
         comp.ledgers.push(Ledger {
             id: "l_test_db".into(),
@@ -717,6 +718,8 @@ mod tests {
                 amount: 11800.0,
                 drcr: DrCr::Dr,
             }],
+            bank_tx_type: crate::models::BankTransactionType::Cheque,
+            round_off: 0.0,
         });
         comp.edit_logs.push(EditLogEntry {
             timestamp: "2026-11-29T12:00:00Z".into(),

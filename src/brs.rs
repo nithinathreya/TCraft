@@ -285,6 +285,8 @@ pub fn create_spot_voucher_from_statement(
         reconciled_date: Some(row.date.clone()),
         bank_ref: row.description.clone(),
         bill_allocations: Vec::new(),
+        bank_tx_type: crate::models::BankTransactionType::Cheque,
+        round_off: 0.0,
     };
 
     company.vouchers.push(v);
@@ -369,4 +371,111 @@ pub fn export_brs_pdf(path: &Path, company: &Company, brs: &BrsSummary) -> Resul
     f.write_all(&out)
         .map_err(|e| format!("Failed to write BRS PDF: {}", e))?;
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChequeValidationResult {
+    Valid,
+    WarningLast5Leaves { remaining: u64 },
+    WarningLastLeaf,
+    ErrorOutOfRange(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChequeLeafStatus {
+    Available,
+    Issued,
+    Cancelled,
+}
+
+impl ChequeLeafStatus {
+    #[allow(dead_code)]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Available => "Available",
+            Self::Issued => "Issued",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct ChequeRegisterEntry {
+    pub cheque_no: u64,
+    pub status: ChequeLeafStatus,
+    pub voucher_number: String,
+    pub date: String,
+    pub amount: f64,
+}
+
+/// Validates a cheque number against a bank account's configured cheque book ranges (Module 13).
+pub fn validate_cheque_number(bank: &crate::models::BankAccount, cheque_no: &str) -> ChequeValidationResult {
+    if bank.cheque_books.is_empty() {
+        return ChequeValidationResult::Valid;
+    }
+    let Ok(num) = cheque_no.trim().parse::<u64>() else {
+        return ChequeValidationResult::ErrorOutOfRange(
+            "Cheque number must be numeric when cheque books are configured".into(),
+        );
+    };
+    for book in &bank.cheque_books {
+        if num >= book.from_no && num <= book.to_no {
+            let remaining = book.to_no - num;
+            if remaining == 0 {
+                return ChequeValidationResult::WarningLastLeaf;
+            }
+            if remaining < 5 {
+                return ChequeValidationResult::WarningLast5Leaves { remaining };
+            }
+            return ChequeValidationResult::Valid;
+        }
+    }
+    ChequeValidationResult::ErrorOutOfRange(
+        "The cheque number you entered is not in the selected cheque range".into(),
+    )
+}
+
+/// Builds the complete cheque register across all configured cheque book ranges for a bank account.
+pub fn build_cheque_register(bank: &crate::models::BankAccount, company: &Company) -> Vec<ChequeRegisterEntry> {
+    let mut entries = Vec::new();
+    for book in &bank.cheque_books {
+        let span = book.to_no.saturating_sub(book.from_no).min(500);
+        for num in book.from_no..=(book.from_no + span) {
+            let num_str = num.to_string();
+            let mut status = ChequeLeafStatus::Available;
+            let mut voucher_number = String::new();
+            let mut date = String::new();
+            let mut amount = 0.0;
+            for v in &company.vouchers {
+                if v.bank_account_id == bank.id && v.cheque_no.trim() == num_str {
+                    voucher_number = v.voucher_number.clone();
+                    date = v.date.clone();
+                    amount = v.grand_total;
+                    status = if v.is_cancelled {
+                        ChequeLeafStatus::Cancelled
+                    } else {
+                        ChequeLeafStatus::Issued
+                    };
+                    break;
+                }
+            }
+            entries.push(ChequeRegisterEntry {
+                cheque_no: num,
+                status,
+                voucher_number,
+                date,
+                amount,
+            });
+        }
+    }
+    entries
+}
+
+/// Returns the next available (neither Issued nor Cancelled) cheque number across configured cheque books.
+pub fn next_available_cheque_number(bank: &crate::models::BankAccount, company: &Company) -> Option<u64> {
+    build_cheque_register(bank, company)
+        .into_iter()
+        .find(|e| e.status == ChequeLeafStatus::Available)
+        .map(|e| e.cheque_no)
 }

@@ -46,6 +46,9 @@ pub fn default_shortcuts() -> Vec<ShortcutBinding> {
         ShortcutBinding { action_id: "trial_balance".into(), label: "Trial Balance".into(), modifier: "Alt".into(), key: "T".into() },
         ShortcutBinding { action_id: "ratio_analysis".into(), label: "Ratio Analysis".into(), modifier: "Alt".into(), key: "R".into() },
         ShortcutBinding { action_id: "edit_log".into(), label: "Edit Log (Audit Trail)".into(), modifier: "Alt".into(), key: "E".into() },
+        ShortcutBinding { action_id: "help".into(), label: "Help & Ind AS Guide".into(), modifier: "None".into(), key: "F1".into() },
+        ShortcutBinding { action_id: "cancel_voucher".into(), label: "Cancel Voucher".into(), modifier: "Alt".into(), key: "X".into() },
+        ShortcutBinding { action_id: "shut_company".into(), label: "Shut / Lock Company".into(), modifier: "Ctrl".into(), key: "F3".into() },
     ]
 }
 
@@ -208,6 +211,43 @@ pub struct CompanySecurity {
     pub user_access_control: bool,
     pub admin_username: String,
     pub tally_audit: bool,
+    #[serde(default)]
+    pub vault_password_hash: String,
+    #[serde(default)]
+    pub admin_password_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChequeBookRange {
+    pub id: String,
+    pub from_no: u64,
+    pub to_no: u64,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BankTransactionType {
+    #[default]
+    Cheque,
+    Atm,
+    Card,
+    EFundTransfer,
+    Cash,
+}
+
+impl BankTransactionType {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Cheque => "Cheque",
+            Self::Atm => "ATM",
+            Self::Card => "Card",
+            Self::EFundTransfer => "e-Fund Transfer (NEFT/RTGS/IMPS)",
+            Self::Cash => "Cash",
+        }
+    }
+    pub fn all() -> &'static [Self] {
+        &[Self::Cheque, Self::Atm, Self::Card, Self::EFundTransfer, Self::Cash]
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,6 +266,8 @@ pub struct BankAccount {
     pub opening_balance: f64,
     #[serde(default)]
     pub portal_url: String,
+    #[serde(default)]
+    pub cheque_books: Vec<ChequeBookRange>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -698,6 +740,10 @@ pub struct Voucher {
     pub bank_ref: String,
     #[serde(default)]
     pub bill_allocations: Vec<BillAllocation>,
+    #[serde(default)]
+    pub bank_tx_type: BankTransactionType,
+    #[serde(default)]
+    pub round_off: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

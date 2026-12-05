@@ -2,7 +2,7 @@
 
 A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, Indian GST, banking, UPI QR, visual analytics, and multi-template PDF invoicing application built with `eframe` / `egui` and backed by SQLite.
 
-[![Version](https://img.shields.io/badge/Version-0.0.4--alpha-blue.svg)](releases/0.0.4-alpha)
+[![Version](https://img.shields.io/badge/Version-0.0.5--alpha-blue.svg)](releases/0.0.5-alpha)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Changelog](https://img.shields.io/badge/Changelog-CHANGELOG.md-brightgreen.svg)](CHANGELOG.md)
@@ -42,7 +42,7 @@ A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, In
   - `Tcraft Goods Tax Invoice (Blue & Cream)` — blue header banner, cream section/table headers, Consignee/Buyer blocks, dispatch/order grid, HSN/SAC tax analysis, Indian currency words, and UPI QR
   - `Tcraft Services Tax Invoice (Blue & Cream)` — streamlined service invoice layout with `Particulars | SAC | Amount`
 - **PDF Invoice Import & Excel Export**: Extract text from PDF invoices into draft Journal vouchers; export invoices and audit working papers to `.xlsx`.
-- **Banking, BRS & PrimeBanking Webhooks (`brs.rs`, `api_server.rs`)**: Bank account management (with per-bank NetBanking URLs & UPI QR), CSV bank statement import, auto-reconciliation, spot voucher creation, BRS PDF export, and an `axum` + `tokio::sync::mpsc` webhook listener for real-time bank callbacks.
+- **Banking, BRS, Cheque Books & PrimeBanking Webhooks (`brs.rs`, `api_server.rs`)**: Bank account management (with per-bank NetBanking URLs & UPI QR), Cheque Book range validation, auto-next cheque numbering, Cheque Register (`Available`/`Issued`/`Cancelled`), `Cheque`/`ATM`/`Card`/`e-Fund Transfer` modes, CSV bank statement import, auto-reconciliation, spot voucher creation, BRS PDF export, and an `axum` + `tokio::sync::mpsc` webhook listener.
 - **Banking & GST Websites Configuration**: Dedicated **Company Settings (`Alt+K`) → `🌐 Banking & GST Websites`** tab to configure and launch GST Portal, e-Invoice (IRP), e-Way Bill, GST IMS API, GSP credentials, Corporate/NetBanking portals (with quick presets), and Webhook listener settings.
 - **Ind AS Audit Prep**: Yearly/quarterly Indian Accounting Standards audit checks and PDF/Excel working papers.
 
@@ -59,7 +59,9 @@ A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, In
 - **SmartFind Universal Search (`smart_find.rs`)**: Sub-millisecond trigram & inverted-index fuzzy search across Ledgers, Vouchers, Stock Items, and Employees inside `Alt+G` (Go To).
 - **Core Engine Optimizations (`accounting.rs`)**: `rayon` parallel aggregation and `dashmap::DashMap` concurrent ledger balance caching.
 - **Theme & Rearrangeable Layout Engine (`theme_engine.rs`)**: Switch between **TCraft Classic**, **Frappe Books**, **TCraft-Z**, **TCraft-Q**, and **TCraft-O** (each with Light & Dark modes), and rearrange panels, Gateway sections, KPI tiles, and colors in **Company Settings → `🎨 Theme & Layout Studio`**.
-- **Ind AS & Architecture Verification Suite**: 28 automated unit tests verifying algebraic conservation laws across Ind AS 1, Ind AS 2, Ind AS 7, Ind AS 109, GST/GSTR-3B, Ratio Analysis, IMS queue, Axum JSON API & graceful shutdown, SmartFind, Theme Engine, encrypted backups, chunked migrations, and SQLite persistence.
+- **Help Center, Ind AS & CA Practice Guide (`help_guide.rs`, `F1`)**: Built-in searchable reference covering all app features, Ind AS 1/2/7/109/115/19 accounting procedures, and CA/ICAI workflows (Form 3CD, Sec 40A(3), Sec 43B(h), SA 520, GST audit).
+- **Built-in MCP Server (`mcp.rs`)**: Start/Stop in-app HTTP MCP server (`:8788/mcp`) or `tcraft --mcp` stdio JSON-RPC 2.0 with 11 AI tools.
+- **Lean 4 Mathematical Spec & 35 Automated Tests (`proofs/TCraftInvariants.lean`, `test_md_suite.rs`, `ind_as_verification.rs`)**: Formal Lean 4 theorem definitions and 35 passing unit tests covering Ind AS, GST, Ratio Analysis, Bill-wise installments/advances, Cheque Book leaf partitions, SmartFind, Theme Engine, Axum API, and SQLite persistence.
 
 ---
 
@@ -78,10 +80,12 @@ app/
 ├── assets/
 │   ├── icon.png                    # 1024×1024 transparent TCraft app icon
 │   └── icon_512.png                # 512×512 embedded window/dock icon
-├── releases/0.0.4-alpha/
-│   ├── TCraft-0.0.4-alpha-macOS.dmg
-│   ├── TCraft-0.0.4-alpha-windows-x86_64.exe
+├── releases/0.0.5-alpha/
+│   ├── TCraft-0.0.5-alpha-macOS.dmg
+│   ├── TCraft-0.0.5-alpha-windows-x86_64.exe
 │   └── source.zip
+├── proofs/
+│   └── TCraftInvariants.lean       # Formal Lean 4 mathematical invariant specification
 └── src/
     ├── main.rs                     # Application entrypoint, window icon & setup
     ├── models.rs                   # Domain structs & enums (Company, PortalSettings, BankAccount, Voucher)
@@ -93,6 +97,7 @@ app/
     ├── sqlite_store.rs             # SQLite persistence (tcraft.db), chunked migrations & JSON export/import
     ├── gst.rs                      # GSTIN validation, CGST/SGST/IGST, GSTR-1/3B, Indian currency words
     ├── gst_ims.rs                  # Resilient SQLite-backed GST/IMS sync queue with reqwest retry/backoff
+    ├── help_guide.rs               # Searchable Help Center, Ind AS & CA Practice Guide (F1)
     ├── smart_find.rs               # Trigram & inverted-index fuzzy search (Alt+G)
     ├── theme_engine.rs             # Multi-theme (Light/Dark) & rearrangeable layout engine
     ├── brs.rs                      # Bank Reconciliation Statement & CSV auto-reconcile
@@ -119,7 +124,7 @@ app/
 
 ### Build, Test & Run
 ```bash
-# Run all 28 unit & verification tests
+# Run all 35 unit & verification tests
 cargo test
 
 # Build release binary

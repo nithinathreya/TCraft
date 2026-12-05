@@ -8,18 +8,22 @@ use crate::bill_allocation::{
     get_payables_ageing_report, get_pending_bills_for_ledger, get_receivables_ageing_report,
 };
 use crate::brs::{
-    auto_reconcile_statement, compute_brs_summary, create_spot_voucher_from_statement,
-    export_brs_pdf, parse_bank_statement_csv, BankStatementRow,
+    auto_reconcile_statement, build_cheque_register, compute_brs_summary,
+    create_spot_voucher_from_statement, export_brs_pdf, next_available_cheque_number,
+    parse_bank_statement_csv, validate_cheque_number, BankStatementRow, ChequeLeafStatus,
+    ChequeValidationResult,
 };
 use crate::calculator::format_calc_result;
 use crate::charts::{build_analytics_dashboard, draw_bar_chart, draw_stacked_proportion_bar, ChartBar};
 use crate::excel_export::{export_audit_to_excel, export_invoices_to_excel};
 use crate::gst::{
     amount_in_indian_words, build_hsn_summary, compute_gstr1, compute_gstr3b, compute_line_gst,
-    generate_mock_irn, is_inter_state, round2, state_name_from_code, validate_gstin,
-    INDIAN_STATES,
+    generate_mock_irn, is_inter_state, round2, split_inclusive_gst, state_name_from_code,
+    validate_gstin, INDIAN_STATES,
 };
 use crate::gst_ims::{enqueue_ims_job, list_ims_jobs, spawn_ims_sync_thread, validate_portal_url};
+use crate::help_guide::{draw_help_guide_screen, HelpCategory};
+use crate::mcp::{mcp_tools_schema, spawn_mcp_server_thread, McpServerHandle};
 use crate::models::*;
 use crate::pdf_export::{export_financial_report_pdf, export_invoice_pdf};
 use crate::pdf_import::{
@@ -71,6 +75,7 @@ pub enum Screen {
     BillOutstanding,
     LedgerStatement,
     AnalyticsCharts,
+    HelpGuide,
 }
 
 pub struct TallyApp {
@@ -204,6 +209,17 @@ pub struct TallyApp {
     pub backup_passphrase: String,
     pub api_server_url: String,
     pub api_server_handle: Option<ApiServerHandle>,
+    pub mcp_server_url: String,
+    pub mcp_server_port: String,
+    pub mcp_server_handle: Option<McpServerHandle>,
+    pub chart_filter: usize,
+    pub chart_height_scale: f32,
+    pub chart_sort_mode: usize,
+    pub help_category: HelpCategory,
+    pub help_search: String,
+    pub voucher_rate_inclusive: bool,
+    pub cheque_book_from: String,
+    pub cheque_book_to: String,
     pub ims_sync_rx: Option<std::sync::mpsc::Receiver<Result<(usize, usize), String>>>,
 }
 
@@ -316,6 +332,17 @@ impl TallyApp {
             backup_passphrase: "tcraft-backup-key".into(),
             api_server_url: String::new(),
             api_server_handle: None,
+            mcp_server_url: String::new(),
+            mcp_server_port: "8788".into(),
+            mcp_server_handle: None,
+            chart_filter: 0,
+            chart_height_scale: 1.0,
+            chart_sort_mode: 0,
+            help_category: HelpCategory::All,
+            help_search: String::new(),
+            voucher_rate_inclusive: false,
+            cheque_book_from: "444001".into(),
+            cheque_book_to: "444025".into(),
             ims_sync_rx: None,
         };
         app.reset_draft_voucher(VoucherType::Sales);
@@ -340,6 +367,31 @@ impl TallyApp {
             }
         }
         ".".into()
+    }
+
+    fn stop_mcp_server(&mut self) {
+        if let Some(handle) = self.mcp_server_handle.take() {
+            handle.stop();
+        }
+        self.mcp_server_url.clear();
+        self.set_status("Stopped built-in MCP Server", false);
+    }
+
+    fn start_mcp_server(&mut self) {
+        let port = self.mcp_server_port.trim().parse::<u16>().unwrap_or(8788);
+        if port == 0 {
+            self.set_status("MCP Server port must be > 0", true);
+            return;
+        }
+        match spawn_mcp_server_thread(port) {
+            Ok(handle) => {
+                let url = handle.url.clone();
+                self.mcp_server_url = url.clone();
+                self.mcp_server_handle = Some(handle);
+                self.set_status(format!("MCP Server running at {}/mcp", url), false);
+            }
+            Err(e) => self.set_status(e, true),
+        }
     }
 
     fn stop_api_server(&mut self) {
@@ -447,6 +499,8 @@ impl TallyApp {
             reconciled_date: None,
             bank_ref: String::new(),
             bill_allocations: Vec::new(),
+            bank_tx_type: crate::models::BankTransactionType::Cheque,
+            round_off: 0.0,
         }
     }
 
@@ -856,6 +910,11 @@ impl TallyApp {
                 "trial_balance" => self.navigate(Screen::TrialBalance),
                 "ratio_analysis" => self.navigate(Screen::RatioAnalysis),
                 "edit_log" => self.navigate(Screen::EditLog),
+                "help" => self.navigate(Screen::HelpGuide),
+                "cancel_voucher" if self.screen == Screen::VoucherEntry => {
+                    self.draft_voucher.is_cancelled = true;
+                    self.set_status("Voucher marked as Cancelled (Ctrl+A to save)", false);
+                }
             _ => {}
             }
         }
@@ -1015,6 +1074,19 @@ impl TallyApp {
                     Screen::BillOutstanding => self.draw_bill_outstanding(ui),
                     Screen::LedgerStatement => self.draw_ledger_statement(ui),
                     Screen::AnalyticsCharts => self.draw_analytics_charts(ui),
+                    Screen::HelpGuide => {
+                        let card_bg = self.ws.theme.card_c32();
+                        let primary_col = self.ws.theme.primary_c32();
+                        let muted_col = self.ws.theme.muted_text_c32();
+                        draw_help_guide_screen(
+                            ui,
+                            &mut self.help_category,
+                            &mut self.help_search,
+                            card_bg,
+                            primary_col,
+                            muted_col,
+                        );
+                    }
                 }
             });
         });
@@ -1141,6 +1213,9 @@ impl TallyApp {
             if ui.button("🔍 Go To (Alt+G)").clicked() {
                 self.show_goto = true;
             }
+            if ui.button("❓ Help (F1)").clicked() {
+                self.navigate(Screen::HelpGuide);
+            }
 
             let mode_icon = if self.ws.theme.dark_mode { "🌙" } else { "☀" };
             ui.menu_button(format!("🎨 {} ({})", self.ws.theme.preset.label(), mode_icon), |ui| {
@@ -1203,6 +1278,15 @@ impl TallyApp {
                     .clicked()
                 {
                     self.stop_api_server();
+                }
+            }
+            if !self.mcp_server_url.is_empty() {
+                if ui
+                    .button(RichText::new("⏹ Stop MCP").color(Color32::from_rgb(220, 38, 38)))
+                    .on_hover_text(format!("Stop MCP server at {}/mcp", self.mcp_server_url))
+                    .clicked()
+                {
+                    self.stop_mcp_server();
                 }
             }
 
@@ -1718,7 +1802,14 @@ impl TallyApp {
                         if ui.add(egui::DragValue::new(&mut line.qty).speed(0.5).range(0.0..=100000.0)).changed() {
                             changed = true;
                         }
-                        if ui.add(egui::DragValue::new(&mut line.rate).speed(10.0).range(0.0..=10_000_000.0)).changed() {
+                        if self.voucher_rate_inclusive && line.gst_rate > 0.0 {
+                            let mut incl_rate = round2(line.rate * (1.0 + line.gst_rate / 100.0));
+                            if ui.add(egui::DragValue::new(&mut incl_rate).speed(10.0).range(0.0..=10_000_000.0).suffix(" incl")).changed() {
+                                let (pre_tax, _) = split_inclusive_gst(incl_rate, line.gst_rate);
+                                line.rate = pre_tax;
+                                changed = true;
+                            }
+                        } else if ui.add(egui::DragValue::new(&mut line.rate).speed(10.0).range(0.0..=10_000_000.0)).changed() {
                             changed = true;
                         }
                         if ui.add(egui::DragValue::new(&mut line.discount_pct).speed(0.5).range(0.0..=100.0)).changed() {
@@ -1834,7 +1925,47 @@ impl TallyApp {
             }
         }
 
-        ui.add_space(8.0);
+        ui.add_space(6.0);
+        if matches!(self.draft_voucher.voucher_type, VoucherType::Sales | VoucherType::Purchase) {
+            ui.checkbox(&mut self.voucher_rate_inclusive, "F12: Rate Inclusive of GST (Auto reverse-compute taxable rate)");
+        }
+        if matches!(self.draft_voucher.voucher_type, VoucherType::Payment | VoucherType::Contra) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Bank Mode:");
+                egui::ComboBox::from_id_salt("v_bank_tx_type")
+                    .selected_text(self.draft_voucher.bank_tx_type.label())
+                    .show_ui(ui, |ui| {
+                        for t in BankTransactionType::all() {
+                            ui.selectable_value(&mut self.draft_voucher.bank_tx_type, *t, t.label());
+                        }
+                    });
+                ui.label("Instrument / Cheque No:");
+                ui.add(egui::TextEdit::singleline(&mut self.draft_voucher.cheque_no).desired_width(110.0));
+                if self.draft_voucher.bank_tx_type == BankTransactionType::Cheque {
+                    if let Some(bank) = comp.bank_accounts.iter().find(|b| b.id == self.draft_voucher.bank_account_id).or_else(|| comp.bank_accounts.first()) {
+                        if !bank.cheque_books.is_empty() && ui.small_button("Auto Next #").clicked() {
+                            if let Some(next_no) = next_available_cheque_number(bank, &comp) {
+                                self.draft_voucher.cheque_no = next_no.to_string();
+                            }
+                        }
+                        if !self.draft_voucher.cheque_no.trim().is_empty() {
+                            match validate_cheque_number(bank, &self.draft_voucher.cheque_no) {
+                                ChequeValidationResult::Valid => {}
+                                ChequeValidationResult::WarningLast5Leaves { remaining } => {
+                                    ui.colored_label(Color32::from_rgb(180, 83, 9), format!("⚠ Cheque leaves getting exhausted ({} left)", remaining));
+                                }
+                                ChequeValidationResult::WarningLastLeaf => {
+                                    ui.colored_label(Color32::from_rgb(180, 83, 9), "⚠ This is the last cheque leaf of this range");
+                                }
+                                ChequeValidationResult::ErrorOutOfRange(msg) => {
+                                    ui.colored_label(Color32::from_rgb(220, 38, 38), format!("✖ {}", msg));
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
         ui.horizontal(|ui| {
             ui.label("Narration:");
             ui.add(egui::TextEdit::singleline(&mut self.draft_voucher.narration).desired_width(420.0));
@@ -2607,12 +2738,14 @@ impl TallyApp {
         let comp_name = comp.name.clone();
         let fin = compute_financials(comp, self.include_post_dated);
         let r = compute_ratio_analysis(&fin);
-        ui.heading("Ratio Analysis (ICAI / Ind AS Comprehensive)");
+        let card_bg = self.ws.theme.card_c32();
+        let primary_col = self.ws.theme.primary_c32();
+        ui.heading("Ratio Analysis — All 25 Financial Ratios (ICAI / Ind AS)");
         ui.separator();
 
         ui.columns(2, |cols| {
-            egui::Frame::group(cols[0].style()).fill(Color32::WHITE).inner_margin(12.0).show(&mut cols[0], |ui| {
-                ui.label(RichText::new("PRINCIPAL GROUPS").strong().color(Color32::from_rgb(14, 92, 148)));
+            egui::Frame::group(cols[0].style()).fill(card_bg).inner_margin(12.0).show(&mut cols[0], |ui| {
+                ui.label(RichText::new("PRINCIPAL GROUPS").strong().color(primary_col));
                 ui.separator();
                 ui.label(format!("Working Capital: ₹ {:.2}", r.working_capital));
                 ui.label(format!("Cash-in-Hand & Bank Balances: ₹ {:.2}", fin.cash_and_bank));
@@ -2631,50 +2764,53 @@ impl TallyApp {
             });
 
             cols[1].vertical(|ui| {
-                egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
-                    ui.label(RichText::new("LIQUIDITY RATIOS").strong().color(Color32::from_rgb(14, 92, 148)));
+                egui::Frame::group(ui.style()).fill(card_bg).inner_margin(10.0).show(ui, |ui| {
+                    ui.label(RichText::new("LIQUIDITY RATIOS (1–4)").strong().color(primary_col));
                     ui.separator();
-                    ui.label(format!("Current Ratio: {:.2} : 1  (Benchmark 2.00 : 1)", r.current_ratio));
-                    ui.label(format!("Quick / Acid-Test Ratio: {:.2} : 1  (Benchmark 1.00 : 1)", r.quick_ratio));
-                    ui.label(format!("Cash / Absolute Liquidity Ratio: {:.2} : 1  (Benchmark 0.50 : 1)", r.cash_ratio));
-                    ui.label(format!("Net Working Capital to Total Assets: {:.2}%", r.net_working_capital_pct));
+                    ui.label(format!("1. Current Ratio: {:.2} : 1  (Benchmark 2.00 : 1)", r.current_ratio));
+                    ui.label(format!("2. Quick / Acid-Test Ratio: {:.2} : 1  (Benchmark 1.00 : 1)", r.quick_ratio));
+                    ui.label(format!("3. Cash / Absolute Liquidity Ratio: {:.2} : 1  (Benchmark 0.50 : 1)", r.cash_ratio));
+                    ui.label(format!("4. Net Working Capital to Total Assets: {:.2}%", r.net_working_capital_pct));
                 });
                 ui.add_space(6.0);
-                egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
-                    ui.label(RichText::new("SOLVENCY & LEVERAGE RATIOS").strong().color(Color32::from_rgb(14, 92, 148)));
+                egui::Frame::group(ui.style()).fill(card_bg).inner_margin(10.0).show(ui, |ui| {
+                    ui.label(RichText::new("SOLVENCY & LEVERAGE RATIOS (5–8)").strong().color(primary_col));
                     ui.separator();
-                    ui.label(format!("Debt-to-Equity Ratio: {:.2} : 1  (Benchmark <= 2.00 : 1)", r.debt_to_equity));
-                    ui.label(format!("Debt-to-Assets Ratio: {:.2} : 1", r.debt_to_assets));
-                    ui.label(format!("Proprietary / Equity Ratio: {:.2}%", r.proprietary_ratio_pct));
-                    ui.label(format!("Debtors / Creditors Ratio: {:.2} : 1", r.debtors_to_creditors));
+                    ui.label(format!("5. Debt-to-Equity Ratio: {:.2} : 1  (Benchmark <= 2.00 : 1)", r.debt_to_equity));
+                    ui.label(format!("6. Debt-to-Assets Ratio: {:.2} : 1", r.debt_to_assets));
+                    ui.label(format!("7. Proprietary / Equity Ratio: {:.2}%", r.proprietary_ratio_pct));
+                    ui.label(format!("8. Debtors / Creditors Ratio: {:.2} : 1", r.debtors_to_creditors));
                 });
             });
         });
 
         ui.add_space(8.0);
         ui.columns(2, |cols| {
-            egui::Frame::group(cols[0].style()).fill(Color32::WHITE).inner_margin(12.0).show(&mut cols[0], |ui| {
-                ui.label(RichText::new("PROFITABILITY RATIOS").strong().color(Color32::from_rgb(14, 92, 148)));
+            egui::Frame::group(cols[0].style()).fill(card_bg).inner_margin(12.0).show(&mut cols[0], |ui| {
+                ui.label(RichText::new("PROFITABILITY RATIOS (9–15)").strong().color(primary_col));
                 ui.separator();
-                ui.label(format!("Gross Profit %: {:.2}%", r.gross_profit_pct));
-                ui.label(format!("Operating Profit % (EBIT Margin): {:.2}%", r.operating_profit_pct));
-                ui.label(format!("Net Profit %: {:.2}%", r.net_profit_pct));
-                ui.label(format!("Operating Cost Ratio %: {:.2}%", r.operating_cost_pct));
-                ui.label(format!("Return on Investment (ROI / ROE) %: {:.2}%", r.roi_pct));
-                ui.label(format!("Return on Assets (ROA) %: {:.2}%", r.roa_pct));
-                ui.label(format!("Return on Capital Employed (ROCE) %: {:.2}%", r.roce_pct));
+                ui.label(format!("9. Gross Profit %: {:.2}%", r.gross_profit_pct));
+                ui.label(format!("10. Operating Profit % (EBIT Margin): {:.2}%", r.operating_profit_pct));
+                ui.label(format!("11. Net Profit %: {:.2}%", r.net_profit_pct));
+                ui.label(format!("12. Operating Cost Ratio %: {:.2}%", r.operating_cost_pct));
+                ui.label(format!("13. Return on Investment (ROI / ROE) %: {:.2}%", r.roi_pct));
+                ui.label(format!("14. Return on Assets (ROA) %: {:.2}%", r.roa_pct));
+                ui.label(format!("15. Return on Capital Employed (ROCE) %: {:.2}%", r.roce_pct));
             });
 
-            egui::Frame::group(cols[1].style()).fill(Color32::WHITE).inner_margin(12.0).show(&mut cols[1], |ui| {
-                ui.label(RichText::new("EFFICIENCY, TURNOVER & WORKING CAPITAL CYCLE").strong().color(Color32::from_rgb(14, 92, 148)));
+            egui::Frame::group(cols[1].style()).fill(card_bg).inner_margin(12.0).show(&mut cols[1], |ui| {
+                ui.label(RichText::new("EFFICIENCY, TURNOVER & WORKING CAPITAL CYCLE (16–25)").strong().color(primary_col));
                 ui.separator();
-                ui.label(format!("Working Capital Turnover: {:.2} times", r.working_capital_turnover));
-                ui.label(format!("Inventory / Stock Turnover: {:.2} times  ({:.1} days)", r.inventory_turnover, r.inventory_days));
-                ui.label(format!("Debtors Turnover (Receivables): {:.2} times  ({:.1} days)", r.debtors_turnover, r.receivable_days));
-                ui.label(format!("Creditors Turnover (Payables): {:.2} times  ({:.1} days)", r.creditors_turnover, r.payable_days));
-                ui.label(RichText::new(format!("Cash Conversion Cycle: {:.1} days", r.cash_conversion_cycle_days)).strong());
-                ui.label(format!("Fixed Assets Turnover: {:.2} times", r.fixed_assets_turnover));
-                ui.label(format!("Total Assets Turnover: {:.2} times", r.total_assets_turnover));
+                ui.label(format!("16. Working Capital Turnover: {:.2} times", r.working_capital_turnover));
+                ui.label(format!("17. Inventory / Stock Turnover: {:.2} times", r.inventory_turnover));
+                ui.label(format!("18. Inventory Holding Period: {:.1} days", r.inventory_days));
+                ui.label(format!("19. Debtors Turnover (Receivables): {:.2} times", r.debtors_turnover));
+                ui.label(format!("20. Receivable Collection Period (DSO): {:.1} days", r.receivable_days));
+                ui.label(format!("21. Creditors Turnover (Payables): {:.2} times", r.creditors_turnover));
+                ui.label(format!("22. Payable Payment Period (DPO): {:.1} days", r.payable_days));
+                ui.label(RichText::new(format!("23. Cash Conversion Cycle: {:.1} days", r.cash_conversion_cycle_days)).strong());
+                ui.label(format!("24. Fixed Assets Turnover: {:.2} times", r.fixed_assets_turnover));
+                ui.label(format!("25. Total Assets Turnover: {:.2} times", r.total_assets_turnover));
             });
         });
 
@@ -2994,6 +3130,52 @@ impl TallyApp {
             self.persist();
             self.set_status("Bank transaction unlinked (reverted to unreconciled)", false);
         }
+
+        ui.add_space(10.0);
+        egui::Frame::group(ui.style()).fill(self.ws.theme.card_c32()).inner_margin(10.0).show(ui, |ui| {
+            ui.label(RichText::new("Cheque Book Management & Cheque Register").strong().color(self.ws.theme.primary_c32()));
+            let first_bank_id = comp.bank_accounts.first().map(|b| b.id.clone());
+            if let Some(bid) = first_bank_id {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Add Cheque Book Range — From:");
+                    ui.add(egui::TextEdit::singleline(&mut self.cheque_book_from).desired_width(80.0));
+                    ui.label("To:");
+                    ui.add(egui::TextEdit::singleline(&mut self.cheque_book_to).desired_width(80.0));
+                    if ui.button("+ Add Cheque Book").clicked() {
+                        if let (Ok(f), Ok(t)) = (self.cheque_book_from.trim().parse::<u64>(), self.cheque_book_to.trim().parse::<u64>()) {
+                            if t >= f && (t - f) <= 500 {
+                                if let Some(b) = self.active_company_mut().bank_accounts.iter_mut().find(|x| x.id == bid) {
+                                    b.cheque_books.push(ChequeBookRange {
+                                        id: format!("cb_{}", chrono::Utc::now().timestamp_millis()),
+                                        from_no: f,
+                                        to_no: t,
+                                        label: format!("{}-{}", f, t),
+                                    });
+                                }
+                                self.persist();
+                                self.set_status(format!("Added cheque book range {}–{}", f, t), false);
+                            } else {
+                                self.set_status("Cheque book range must have To >= From (max 500 leaves)", true);
+                            }
+                        } else {
+                            self.set_status("Enter numeric From / To cheque numbers", true);
+                        }
+                    }
+                });
+                if let Some(bank) = comp.bank_accounts.iter().find(|b| b.id == bid) {
+                    let reg = build_cheque_register(bank, &comp);
+                    if !reg.is_empty() {
+                        let avail = reg.iter().filter(|r| r.status == ChequeLeafStatus::Available).count();
+                        let issued = reg.iter().filter(|r| r.status == ChequeLeafStatus::Issued).count();
+                        let cancelled = reg.iter().filter(|r| r.status == ChequeLeafStatus::Cancelled).count();
+                        ui.label(format!(
+                            "{} Cheque Register: {} Total | {} Available | {} Issued | {} Cancelled",
+                            bank.bank_name, reg.len(), avail, issued, cancelled
+                        ));
+                    }
+                }
+            }
+        });
     }
 
     fn draw_company_settings(&mut self, ctx: &Context, ui: &mut Ui) {
@@ -3730,6 +3912,7 @@ impl TallyApp {
                                 cheque_printing_enabled: true,
                                 opening_balance: self.bank_opening.parse().unwrap_or(0.0),
                                 portal_url: self.bank_portal_url.trim().into(),
+                                cheque_books: Vec::new(),
                             };
                             let bid = b.id.clone();
                             self.active_company_mut().bank_accounts.push(b);
@@ -4480,6 +4663,8 @@ impl TallyApp {
                 reconciled_date: None,
                 bank_ref: String::new(),
                 bill_allocations: Vec::new(),
+                bank_tx_type: crate::models::BankTransactionType::Cheque,
+                round_off: 0.0,
             };
             self.active_company_mut().vouchers.push(v);
             self.persist();
@@ -4570,10 +4755,51 @@ impl TallyApp {
     }
 
     fn draw_mcp_setup(&mut self, ui: &mut Ui) {
+        let card_bg = self.ws.theme.card_c32();
+        let primary_col = self.ws.theme.primary_c32();
         ui.heading("AI Integration — Built-in MCP Server (Model Context Protocol)");
         ui.label("Connect Claude Desktop, Cursor, Antigravity, or any MCP-compatible AI assistant directly to your TCraft accounting data.");
         ui.separator();
 
+        egui::Frame::group(ui.style()).fill(card_bg).inner_margin(10.0).show(ui, |ui| {
+            ui.label(RichText::new("1. Live In-App MCP Server & Axum Webhook Server Control").strong().color(primary_col));
+            ui.horizontal_wrapped(|ui| {
+                ui.label("MCP HTTP Port:");
+                ui.add(egui::TextEdit::singleline(&mut self.mcp_server_port).desired_width(70.0));
+                if self.mcp_server_url.is_empty() {
+                    if ui.button("▶ Start MCP Server").clicked() {
+                        self.start_mcp_server();
+                    }
+                } else {
+                    ui.colored_label(
+                        Color32::from_rgb(21, 128, 61),
+                        format!("● MCP Server Live: {}/mcp", self.mcp_server_url),
+                    );
+                    if ui.button("⏹ Stop MCP Server").clicked() {
+                        self.stop_mcp_server();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if self.api_server_url.is_empty() {
+                    let port = self.active_company().portals.webhook_port;
+                    if ui.button(format!("▶ Start Axum JSON API & Webhook Server (:{})", port)).clicked() {
+                        self.start_api_server(sqlite_db_path());
+                    }
+                } else {
+                    ui.colored_label(
+                        Color32::from_rgb(21, 128, 61),
+                        format!("● Axum Webhook API Live: {}/api/v1/webhooks/bank", self.api_server_url),
+                    );
+                    if ui.button("⏹ Stop Axum Webhook Server").clicked() {
+                        self.stop_api_server();
+                    }
+                }
+            });
+        });
+
+        ui.add_space(8.0);
         let exe_path = std::env::current_exe()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| "tcraft".to_string());
@@ -4582,8 +4808,8 @@ impl TallyApp {
             exe_path
         );
 
-        egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
-            ui.label(RichText::new("1. Paste this into your AI client's MCP configuration:").strong());
+        egui::Frame::group(ui.style()).fill(card_bg).inner_margin(10.0).show(ui, |ui| {
+            ui.label(RichText::new("2. Paste this into your AI client's MCP configuration (stdio):").strong());
             ui.add(egui::TextEdit::multiline(&mut config_snippet).code_editor().desired_rows(8).desired_width(600.0));
             if ui.button("📋 Copy MCP Config JSON").clicked() {
                 ui.ctx().copy_text(config_snippet.clone());
@@ -4592,10 +4818,11 @@ impl TallyApp {
         });
 
         ui.add_space(8.0);
-        egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
-            ui.label(RichText::new("2. Available AI Tools (9 Tools Exposed over stdio JSON-RPC 2.0):").strong());
+        let tools = mcp_tools_schema();
+        egui::Frame::group(ui.style()).fill(card_bg).inner_margin(10.0).show(ui, |ui| {
+            ui.label(RichText::new(format!("3. Available AI Tools ({} Tools Exposed over JSON-RPC 2.0):", tools.len())).strong());
             ui.separator();
-            for tool in crate::mcp::mcp_tools_schema() {
+            for tool in tools {
                 let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let desc = tool.get("description").and_then(|v| v.as_str()).unwrap_or("");
                 ui.horizontal_wrapped(|ui| {
@@ -4844,86 +5071,115 @@ impl TallyApp {
 
     fn draw_analytics_charts(&mut self, ui: &mut Ui) {
         let comp = self.active_company().clone();
-        ui.heading("Ind AS & TCraft Financial Analytics Charts");
-        ui.horizontal(|ui| {
+        ui.heading("Ind AS & TCraft Interactive Financial Analytics Charts");
+        ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.include_post_dated, "Include Post-Dated Vouchers");
             ui.label(format!("As of: {}  |  GST Period: {}", self.active_date, if self.gst_period.is_empty() { "All" } else { &self.gst_period }));
+            ui.separator();
+            ui.label("Chart Height:");
+            ui.add(egui::Slider::new(&mut self.chart_height_scale, 0.75..=1.5).suffix("x"));
+            ui.label("Sort:");
+            for (idx, lbl) in [(0, "Default"), (1, "High->Low"), (2, "Low->High")] {
+                ui.selectable_value(&mut self.chart_sort_mode, idx, lbl);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (idx, lbl) in [
+                (0, "All Charts"),
+                (1, "1–2. P&L & Balance Sheet"),
+                (2, "3. Monthly Trends"),
+                (3, "4. Aging (Ind AS 109)"),
+                (4, "5. GST Summary"),
+                (5, "6–7. Stock & Ratios"),
+            ] {
+                ui.selectable_value(&mut self.chart_filter, idx, lbl);
+            }
+            ui.label(RichText::new("Tip: Hover any bar/segment for exact values; click to pin/unpin.").small().italics().color(self.ws.theme.muted_text_c32()));
         });
         ui.separator();
 
         let dash = build_analytics_dashboard(&comp, &self.active_date, &self.gst_period, self.include_post_dated);
+        let sort_bars = |mut v: Vec<ChartBar>| -> Vec<ChartBar> {
+            match self.chart_sort_mode {
+                1 => v.sort_by(|a, b| b.value.abs().partial_cmp(&a.value.abs()).unwrap_or(std::cmp::Ordering::Equal)),
+                2 => v.sort_by(|a, b| a.value.abs().partial_cmp(&b.value.abs()).unwrap_or(std::cmp::Ordering::Equal)),
+                _ => {}
+            }
+            v
+        };
+        let h_scale = self.chart_height_scale;
 
-        // 1. Ind AS 1 Profit & Loss Breakdown
-        draw_bar_chart(ui, "1. Ind AS 1 — Trading & Profit & Loss Breakdown (₹)", &dash.pl_bars, "₹", 180.0);
-        ui.add_space(8.0);
+        if self.chart_filter == 0 || self.chart_filter == 1 {
+            draw_bar_chart(ui, "1. Ind AS 1 — Trading & Profit & Loss Breakdown (₹)", &sort_bars(dash.pl_bars.clone()), "₹", 180.0 * h_scale);
+            ui.add_space(8.0);
+            ui.columns(2, |cols| {
+                draw_stacked_proportion_bar(&mut cols[0], "2a. Schedule III — Assets Composition", &dash.asset_segments);
+                draw_stacked_proportion_bar(&mut cols[1], "2b. Schedule III — Liabilities & Equity", &dash.liability_segments);
+            });
+            ui.add_space(8.0);
+        }
 
-        // 2. Schedule III Balance Sheet Composition (Assets vs Liabilities & Equity)
-        ui.columns(2, |cols| {
-            draw_stacked_proportion_bar(&mut cols[0], "2a. Schedule III — Assets Composition", &dash.asset_segments);
-            draw_stacked_proportion_bar(&mut cols[1], "2b. Schedule III — Liabilities & Equity", &dash.liability_segments);
-        });
-        ui.add_space(8.0);
+        if self.chart_filter == 0 || self.chart_filter == 2 {
+            let sales_bars = sort_bars(
+                dash.monthly_series
+                    .iter()
+                    .map(|m| ChartBar { label: m.month.clone(), value: m.sales, color: Color32::from_rgb(14, 116, 144) })
+                    .collect(),
+            );
+            let pur_bars = sort_bars(
+                dash.monthly_series
+                    .iter()
+                    .map(|m| ChartBar { label: m.month.clone(), value: m.purchases, color: Color32::from_rgb(217, 119, 6) })
+                    .collect(),
+            );
+            ui.columns(2, |cols| {
+                draw_bar_chart(&mut cols[0], "3a. Monthly Sales Turnover (₹)", &sales_bars, "₹", 160.0 * h_scale);
+                draw_bar_chart(&mut cols[1], "3b. Monthly Purchases (₹)", &pur_bars, "₹", 160.0 * h_scale);
+            });
+            ui.add_space(8.0);
+        }
 
-        // 3. Monthly Sales vs Purchase & Cash Flow (Ind AS 7 / TCraft Monthly Summary)
-        let sales_bars: Vec<ChartBar> = dash
-            .monthly_series
-            .iter()
-            .map(|m| ChartBar {
-                label: m.month.clone(),
-                value: m.sales,
-                color: Color32::from_rgb(14, 116, 144),
-            })
-            .collect();
-        let pur_bars: Vec<ChartBar> = dash
-            .monthly_series
-            .iter()
-            .map(|m| ChartBar {
-                label: m.month.clone(),
-                value: m.purchases,
-                color: Color32::from_rgb(217, 119, 6),
-            })
-            .collect();
-        ui.columns(2, |cols| {
-            draw_bar_chart(&mut cols[0], "3a. Monthly Sales Turnover (₹)", &sales_bars, "₹", 160.0);
-            draw_bar_chart(&mut cols[1], "3b. Monthly Purchases (₹)", &pur_bars, "₹", 160.0);
-        });
-        ui.add_space(8.0);
+        if self.chart_filter == 0 || self.chart_filter == 3 {
+            ui.columns(2, |cols| {
+                draw_bar_chart(&mut cols[0], "4a. Receivables Aging Buckets (₹)", &sort_bars(dash.receivables_aging_bars.clone()), "₹", 150.0 * h_scale);
+                draw_bar_chart(&mut cols[1], "4b. Payables Aging Buckets (₹)", &sort_bars(dash.payables_aging_bars.clone()), "₹", 150.0 * h_scale);
+            });
+            ui.add_space(8.0);
+        }
 
-        // 4. Ind AS 109 Receivables & Payables Aging Buckets
-        ui.columns(2, |cols| {
-            draw_bar_chart(&mut cols[0], "4a. Receivables Aging Buckets (₹)", &dash.receivables_aging_bars, "₹", 150.0);
-            draw_bar_chart(&mut cols[1], "4b. Payables Aging Buckets (₹)", &dash.payables_aging_bars, "₹", 150.0);
-        });
-        ui.add_space(8.0);
+        if self.chart_filter == 0 || self.chart_filter == 4 {
+            let gst_out_bars = sort_bars(
+                dash.gst_rows
+                    .iter()
+                    .map(|r| ChartBar { label: r.head.clone(), value: r.outward, color: Color32::from_rgb(220, 38, 38) })
+                    .collect(),
+            );
+            let gst_itc_bars = sort_bars(
+                dash.gst_rows
+                    .iter()
+                    .map(|r| ChartBar { label: r.head.clone(), value: r.itc, color: Color32::from_rgb(22, 163, 74) })
+                    .collect(),
+            );
+            let gst_net_bars = sort_bars(
+                dash.gst_rows
+                    .iter()
+                    .map(|r| ChartBar { label: r.head.clone(), value: r.net_payable, color: Color32::from_rgb(180, 83, 9) })
+                    .collect(),
+            );
+            ui.columns(3, |cols| {
+                draw_bar_chart(&mut cols[0], "5a. GST Outward Tax (₹)", &gst_out_bars, "₹", 140.0 * h_scale);
+                draw_bar_chart(&mut cols[1], "5b. GST Eligible ITC (₹)", &gst_itc_bars, "₹", 140.0 * h_scale);
+                draw_bar_chart(&mut cols[2], "5c. GST Net Payable (₹)", &gst_net_bars, "₹", 140.0 * h_scale);
+            });
+            ui.add_space(8.0);
+        }
 
-        // 5. GST Output vs ITC vs Net Payable
-        let gst_out_bars: Vec<ChartBar> = dash
-            .gst_rows
-            .iter()
-            .map(|r| ChartBar { label: r.head.clone(), value: r.outward, color: Color32::from_rgb(220, 38, 38) })
-            .collect();
-        let gst_itc_bars: Vec<ChartBar> = dash
-            .gst_rows
-            .iter()
-            .map(|r| ChartBar { label: r.head.clone(), value: r.itc, color: Color32::from_rgb(22, 163, 74) })
-            .collect();
-        let gst_net_bars: Vec<ChartBar> = dash
-            .gst_rows
-            .iter()
-            .map(|r| ChartBar { label: r.head.clone(), value: r.net_payable, color: Color32::from_rgb(180, 83, 9) })
-            .collect();
-        ui.columns(3, |cols| {
-            draw_bar_chart(&mut cols[0], "5a. GST Outward Tax (₹)", &gst_out_bars, "₹", 140.0);
-            draw_bar_chart(&mut cols[1], "5b. GST Eligible ITC (₹)", &gst_itc_bars, "₹", 140.0);
-            draw_bar_chart(&mut cols[2], "5c. GST Net Payable (₹)", &gst_net_bars, "₹", 140.0);
-        });
-        ui.add_space(8.0);
-
-        // 6. Ind AS 2 Stock Valuation & 7. Financial Ratios
-        ui.columns(2, |cols| {
-            draw_bar_chart(&mut cols[0], "6. Ind AS 2 — Closing Stock Valuation (₹)", &dash.stock_bars, "₹", 160.0);
-            draw_bar_chart(&mut cols[1], "7. Key Financial Ratios", &dash.ratio_bars, "", 160.0);
-        });
+        if self.chart_filter == 0 || self.chart_filter == 5 {
+            ui.columns(2, |cols| {
+                draw_bar_chart(&mut cols[0], "6. Ind AS 2 — Closing Stock Valuation (₹)", &sort_bars(dash.stock_bars.clone()), "₹", 160.0 * h_scale);
+                draw_bar_chart(&mut cols[1], "7. Key Financial Ratios", &sort_bars(dash.ratio_bars.clone()), "", 160.0 * h_scale);
+            });
+        }
     }
 
     fn draw_calculator(&mut self, ui: &mut Ui) {
@@ -4968,6 +5224,7 @@ impl TallyApp {
                     ("Company Settings, SQLite & Backup (Alt+K)", Screen::CompanySettings),
                     ("Ratio Analysis (Alt+R)", Screen::RatioAnalysis),
                     ("Visual Analytics & Charts (Alt+V)", Screen::AnalyticsCharts),
+                    ("Help & Ind AS Accounting Guide (F1)", Screen::HelpGuide),
                     ("Bill-wise Outstanding & Aging (Alt+O)", Screen::BillOutstanding),
                     ("Ledger Statement (Alt+S)", Screen::LedgerStatement),
                     ("Group Company Consolidation", Screen::GroupCompany),

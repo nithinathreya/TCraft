@@ -217,12 +217,28 @@ pub fn compute_ratio_bars(fin: &FinancialSummary) -> Vec<ChartBar> {
 // ---------------------------------------------------------------------------
 
 pub fn draw_bar_chart(ui: &mut Ui, title: &str, bars: &[ChartBar], unit_prefix: &str, height: f32) {
+    let pin_id = egui::Id::new(("chart_pin_bar", title));
+    let mut pinned_idx: Option<usize> = ui.ctx().data(|d| d.get_temp(pin_id)).flatten();
+
     egui::Frame::group(ui.style())
         .fill(Color32::WHITE)
         .inner_margin(10.0)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(title).strong().color(Color32::from_rgb(14, 92, 148)));
+            let total: f64 = bars.iter().map(|b| b.value.abs()).sum();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(title).strong().color(Color32::from_rgb(14, 92, 148)));
+                if let Some(pi) = pinned_idx.filter(|&i| i < bars.len()) {
+                    let b = &bars[pi];
+                    let pct = if total > 1e-9 { (b.value.abs() / total) * 100.0 } else { 0.0 };
+                    ui.colored_label(
+                        b.color,
+                        RichText::new(format!("  [Pinned: {} = {}{:.2} ({:.1}%)]", b.label, unit_prefix, b.value, pct))
+                            .small()
+                            .strong(),
+                    );
+                }
+            });
             ui.add_space(4.0);
             if bars.is_empty() {
                 ui.label(RichText::new("No data available for this chart.").small().color(Color32::GRAY));
@@ -235,7 +251,7 @@ pub fn draw_bar_chart(ui: &mut Ui, title: &str, bars: &[ChartBar], unit_prefix: 
                 .max(1.0);
 
             let width = ui.available_width().max(260.0);
-            let (rect, _resp) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
             let painter = ui.painter_at(rect);
 
             let chart_top = rect.top() + 18.0;
@@ -252,6 +268,9 @@ pub fn draw_bar_chart(ui: &mut Ui, title: &str, bars: &[ChartBar], unit_prefix: 
             let slot_w = (rect.width() - 16.0) / n;
             let bar_w = (slot_w * 0.58).clamp(16.0, 56.0);
 
+            let hover_pos = resp.hover_pos();
+            let mut hovered_idx: Option<usize> = None;
+
             for (i, b) in bars.iter().enumerate() {
                 let cx = rect.left() + 8.0 + slot_w * (i as f32 + 0.5);
                 let frac = (b.value.abs() / max_val) as f32;
@@ -260,7 +279,33 @@ pub fn draw_bar_chart(ui: &mut Ui, title: &str, bars: &[ChartBar], unit_prefix: 
                     Pos2::new(cx - bar_w * 0.5, chart_bottom - bh),
                     Pos2::new(cx + bar_w * 0.5, chart_bottom),
                 );
-                painter.rect_filled(bar_rect, 3.0, b.color);
+                let col_rect = Rect::from_min_max(
+                    Pos2::new(cx - slot_w * 0.5, chart_top),
+                    Pos2::new(cx + slot_w * 0.5, chart_bottom),
+                );
+                let is_hovered = hover_pos.map(|p| col_rect.contains(p)).unwrap_or(false);
+                if is_hovered {
+                    hovered_idx = Some(i);
+                }
+                let is_pinned = pinned_idx == Some(i);
+
+                let fill = if is_hovered {
+                    Color32::from_rgb(
+                        b.color.r().saturating_add(24),
+                        b.color.g().saturating_add(24),
+                        b.color.b().saturating_add(24),
+                    )
+                } else {
+                    b.color
+                };
+                painter.rect_filled(bar_rect, 3.0, fill);
+                if is_hovered || is_pinned {
+                    painter.rect_stroke(
+                        bar_rect,
+                        3.0,
+                        Stroke::new(2.0_f32, Color32::from_rgb(15, 23, 42)),
+                    );
+                }
 
                 // Value label above bar
                 painter.text(
@@ -279,45 +324,112 @@ pub fn draw_bar_chart(ui: &mut Ui, title: &str, bars: &[ChartBar], unit_prefix: 
                     Color32::from_rgb(71, 85, 105),
                 );
             }
+
+            if resp.clicked() {
+                if let Some(hi) = hovered_idx {
+                    pinned_idx = if pinned_idx == Some(hi) { None } else { Some(hi) };
+                    ui.ctx().data_mut(|d| d.insert_temp(pin_id, pinned_idx));
+                }
+            }
+
+            if let Some(hi) = hovered_idx {
+                let b = &bars[hi];
+                let pct = if total > 1e-9 { (b.value.abs() / total) * 100.0 } else { 0.0 };
+                resp.on_hover_ui_at_pointer(|ui| {
+                    ui.label(RichText::new(&b.label).strong().color(b.color));
+                    ui.label(format!("Value: {}{:.2}", unit_prefix, b.value));
+                    ui.label(format!("Share: {:.1}%", pct));
+                    ui.label(RichText::new("Click bar to pin / unpin").small().italics());
+                });
+            }
         });
 }
 
 pub fn draw_stacked_proportion_bar(ui: &mut Ui, title: &str, segments: &[ChartBar]) {
+    let pin_id = egui::Id::new(("chart_pin_stack", title));
+    let mut pinned_idx: Option<usize> = ui.ctx().data(|d| d.get_temp(pin_id)).flatten();
+
     egui::Frame::group(ui.style())
         .fill(Color32::WHITE)
         .inner_margin(10.0)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let total: f64 = segments.iter().map(|s| s.value.max(0.0)).sum();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(title).strong().color(Color32::from_rgb(14, 92, 148)));
+                if let Some(pi) = pinned_idx.filter(|&i| i < segments.len()) {
+                    let seg = &segments[pi];
+                    let pct = if total > 0.01 { (seg.value / total) * 100.0 } else { 0.0 };
+                    ui.colored_label(
+                        seg.color,
+                        RichText::new(format!("[{}: ₹ {:.2} ({:.1}%)]", seg.label, seg.value, pct))
+                            .small()
+                            .strong(),
+                    );
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(format!("Total: ₹ {:.2}", total)).strong());
                 });
             });
             ui.add_space(4.0);
             let width = ui.available_width().max(220.0);
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), egui::Sense::hover());
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 26.0), egui::Sense::click());
             let painter = ui.painter_at(rect);
+            let hover_pos = resp.hover_pos();
+            let mut hovered_idx: Option<usize> = None;
+
             if total <= 0.01 {
                 painter.rect_filled(rect, 4.0, Color32::from_rgb(226, 232, 240));
             } else {
                 let mut x = rect.left();
-                for seg in segments {
+                for (i, seg) in segments.iter().enumerate() {
                     if seg.value <= 0.0 {
                         continue;
                     }
                     let w = ((seg.value / total) as f32) * rect.width();
                     let r = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new((x + w).min(rect.right()), rect.bottom()));
+                    let is_hovered = hover_pos.map(|p| r.contains(p)).unwrap_or(false);
+                    if is_hovered {
+                        hovered_idx = Some(i);
+                    }
+                    let is_pinned = pinned_idx == Some(i);
                     painter.rect_filled(r, 2.0, seg.color);
+                    if is_hovered || is_pinned {
+                        painter.rect_stroke(r, 2.0, Stroke::new(2.0_f32, Color32::from_rgb(15, 23, 42)));
+                    }
                     x += w;
                 }
             }
+            if resp.clicked() {
+                if let Some(hi) = hovered_idx {
+                    pinned_idx = if pinned_idx == Some(hi) { None } else { Some(hi) };
+                    ui.ctx().data_mut(|d| d.insert_temp(pin_id, pinned_idx));
+                }
+            }
+            if let Some(hi) = hovered_idx {
+                let seg = &segments[hi];
+                let pct = if total > 0.01 { (seg.value / total) * 100.0 } else { 0.0 };
+                resp.on_hover_ui_at_pointer(|ui| {
+                    ui.label(RichText::new(&seg.label).strong().color(seg.color));
+                    ui.label(format!("Amount: ₹ {:.2}", seg.value));
+                    ui.label(format!("Share: {:.1}%", pct));
+                    ui.label(RichText::new("Click segment to pin / unpin").small().italics());
+                });
+            }
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                for seg in segments {
+                for (i, seg) in segments.iter().enumerate() {
                     let pct = if total > 0.01 { (seg.value / total) * 100.0 } else { 0.0 };
-                    ui.colored_label(seg.color, format!("■ {} (₹ {:.0}, {:.1}%)", seg.label, seg.value, pct));
+                    let txt = format!("■ {} (₹ {:.0}, {:.1}%)", seg.label, seg.value, pct);
+                    let rt = if pinned_idx == Some(i) {
+                        RichText::new(txt).color(seg.color).strong().underline()
+                    } else {
+                        RichText::new(txt).color(seg.color)
+                    };
+                    if ui.add(egui::Label::new(rt).sense(egui::Sense::click())).clicked() {
+                        pinned_idx = if pinned_idx == Some(i) { None } else { Some(i) };
+                        ui.ctx().data_mut(|d| d.insert_temp(pin_id, pinned_idx));
+                    }
                 }
             });
         });

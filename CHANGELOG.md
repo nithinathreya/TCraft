@@ -2,6 +2,22 @@
 
 All notable changes to **TCraft** are documented in this file.
 
+## [0.0.5-alpha] - 2026-12-05
+
+### Added
+- **Help Center, Ind AS Procedures & CA Practice Guide (`help_guide.rs`, `F1`)**: Searchable in-app documentation covering all TCraft features, Accounting Workflows, Ind AS 1/2/7/109/115/19 procedures, and Chartered Accountant workflows (Tax Audit Form 3CD, Sec 40A(3), Sec 43B(h), SA 520 analytical ratios, GST reconciliation, and ICAI BRS).
+- **In-App MCP Server Start/Stop (`mcp.rs`, `ui.rs`)**: Added `McpServerHandle` (`POST /mcp`, `GET /mcp/health` on `:8788`) with Start/Stop UI controls and `start_webhook_server` / `stop_webhook_server` MCP tools (11 tools total).
+- **Interactive Analytics Charts (`charts.rs`, `ui.rs`)**: Added hover tooltips, click-to-pin/unpin bar & segment selection, category filter tabs, High->Low / Low->High bar sorting, and interactive chart height scaling.
+- **Cheque Book Management & Modes (`brs.rs`, `models.rs`, `ui.rs`)**: Added `ChequeBookRange` (`from_no`–`to_no`), `BankTransactionType` (`Cheque`, `ATM`, `Card`, `e-Fund Transfer`, `Cash`), auto-next cheque numbering, out-of-range / last-5-leaves / final-leaf validation, and Cheque Register partition view.
+- **Inclusive GST Reverse-Tax, PAN Validation & Shortcuts (`gst.rs`, `ui.rs`)**: Added `split_inclusive_gst`, `F12: Rate Inclusive of GST` toggle in Voucher Entry, `validate_pan_constitution`, `Alt+X` (`cancel_voucher`), and `Ctrl+F3` (`shut_company`).
+- **Lean 4 Mathematical Specification & End-to-End Suite (`proofs/TCraftInvariants.lean`, `test_md_suite.rs`)**: Formalized 6 core accounting/GST/inventory/bill-wise/cheque-leaf theorems and expanded automated tests to **35 passing tests**.
+
+### Fixed
+- **Bill-Wise Advance Routing (`bill_allocation.rs`)**: Fixed `get_receivables_ageing_report` and `get_payables_ageing_report` so `Advance` (`Cr`) balances on Debtors route to **Bills Payable** and `Dr` balances route to **Bills Receivable**.
+- **All 25 Financial Ratios UI (`ui.rs`)**: Displayed all 25 ratios on explicit numbered rows (`1.`–`25.`).
+
+---
+
 ## [0.0.4-alpha] - 2026-12-05
 
 ### Added

@@ -95,6 +95,44 @@ pub fn is_inter_state(company_state_code: &str, place_of_supply_code: &str) -> b
     !c.is_empty() && !p.is_empty() && c != p
 }
 
+/// Returns true if the 2-digit GST state code is a Union Territory (CGST + UTGST applies intra-UT).
+#[allow(dead_code)]
+pub fn is_intra_ut(state_code: &str) -> bool {
+    matches!(state_code.trim(), "04" | "26" | "31" | "35" | "38")
+}
+
+/// Reverse-calculates `(pre_tax_amount, total_gst_amount)` from a GST-inclusive amount.
+/// Matches `inclusive * 100 / (100 + gst_rate)` rounded to 2 decimal places.
+pub fn split_inclusive_gst(inclusive_amount: f64, gst_rate: f64) -> (f64, f64) {
+    if gst_rate <= 0.0 || inclusive_amount <= 0.0 {
+        return (round2(inclusive_amount.max(0.0)), 0.0);
+    }
+    let taxable = round2(inclusive_amount * 100.0 / (100.0 + gst_rate));
+    let tax = round2(inclusive_amount - taxable);
+    (taxable, tax)
+}
+
+/// Validates PAN 4th-character constitution rule (Module 14.2: 'P' requires Proprietorship/Individual).
+#[allow(dead_code)]
+pub fn validate_pan_constitution(pan: &str, constitution: &str) -> Result<(), String> {
+    let p = pan.trim().to_uppercase();
+    if p.len() != 10 {
+        return Err("PAN must be 10 characters".into());
+    }
+    let ch4 = p.as_bytes()[3] as char;
+    let c = constitution.trim().to_lowercase();
+    if ch4 == 'P' && !(c.contains("proprietor") || c.contains("individual")) {
+        return Err("PAN 4th character 'P' requires Constitution of Business = Proprietorship".into());
+    }
+    if ch4 == 'C' && !c.contains("company") {
+        return Err("PAN 4th character 'C' requires Constitution of Business = Company".into());
+    }
+    if ch4 == 'F' && !(c.contains("firm") || c.contains("partnership") || c.contains("llp")) {
+        return Err("PAN 4th character 'F' requires Constitution of Business = Partnership / LLP".into());
+    }
+    Ok(())
+}
+
 pub fn compute_line_gst(
     qty: f64,
     rate: f64,

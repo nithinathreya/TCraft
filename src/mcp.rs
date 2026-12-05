@@ -1,4 +1,5 @@
 use crate::accounting::compute_financials;
+use crate::api_server::{spawn_api_server_thread, ApiServerHandle};
 use crate::audit::{run_indian_audit, AuditPeriodKind};
 use crate::excel_export::export_invoices_to_excel;
 use crate::gst::{compute_gstr1, compute_gstr3b, compute_line_gst, is_inter_state, round2, state_name_from_code};
@@ -8,9 +9,79 @@ use crate::models::{
 };
 use crate::pdf_export::export_invoice_pdf;
 use crate::sample_data::{load_workspace, save_workspace};
+use crate::sqlite_store::sqlite_db_path;
+use axum::{routing::{get, post}, Json, Router};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+static MCP_WEBHOOK_HANDLE: OnceLock<Mutex<Option<ApiServerHandle>>> = OnceLock::new();
+
+fn mcp_webhook_slot() -> &'static Mutex<Option<ApiServerHandle>> {
+    MCP_WEBHOOK_HANDLE.get_or_init(|| Mutex::new(None))
+}
+
+/// Handle to a running in-app HTTP MCP server (`POST /mcp`, `GET /mcp/health`).
+pub struct McpServerHandle {
+    pub url: String,
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    join_handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl McpServerHandle {
+    /// Signals graceful shutdown and waits for the MCP server thread to exit.
+    pub fn stop(mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(jh) = self.join_handle.take() {
+            let _ = jh.join();
+        }
+    }
+}
+
+/// Starts the built-in MCP JSON-RPC 2.0 HTTP server on `127.0.0.1:<port>`.
+pub fn spawn_mcp_server_thread(port: u16) -> Result<McpServerHandle, String> {
+    let addr = format!("127.0.0.1:{}", port);
+    let std_listener = std::net::TcpListener::bind(&addr)
+        .map_err(|e| format!("Failed to bind MCP server on {}: {}", addr, e))?;
+    std_listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Failed to configure MCP listener {}: {}", addr, e))?;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let join_handle = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        rt.block_on(async move {
+            let app = Router::new()
+                .route("/mcp/health", get(|| async { Json(json!({ "status": "ok", "server": "tcraft-mcp" })) }))
+                .route(
+                    "/mcp",
+                    post(|Json(req): Json<Value>| async move {
+                        let resp = handle_mcp_request(&req).unwrap_or_else(|| json!({ "jsonrpc": "2.0", "result": null }));
+                        Json(resp)
+                    }),
+                );
+            if let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) {
+                let _ = axum::serve(listener, app)
+                    .with_graceful_shutdown(async move {
+                        let _ = shutdown_rx.await;
+                    })
+                    .await;
+            }
+        });
+    });
+
+    Ok(McpServerHandle {
+        url: format!("http://{}", addr),
+        shutdown_tx: Some(shutdown_tx),
+        join_handle: Some(join_handle),
+    })
+}
 
 pub fn handle_mcp_request(req: &Value) -> Option<Value> {
     let id = req.get("id").cloned();
@@ -187,6 +258,21 @@ pub fn mcp_tools_schema() -> Vec<Value> {
                     "fy_start_year": { "type": "integer" }
                 }
             }
+        }),
+        json!({
+            "name": "start_webhook_server",
+            "description": "Start the built-in Axum JSON API & PrimeBanking Webhook server on the configured or specified port.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "port": { "type": "integer" }
+                }
+            }
+        }),
+        json!({
+            "name": "stop_webhook_server",
+            "description": "Gracefully stop the running Axum JSON API & PrimeBanking Webhook server.",
+            "inputSchema": { "type": "object", "properties": {} }
         }),
     ]
 }
@@ -418,6 +504,8 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                 reconciled_date: None,
                 bank_ref: String::new(),
                 bill_allocations: Vec::new(),
+                bank_tx_type: crate::models::BankTransactionType::Cheque,
+                round_off: 0.0,
             };
             comp.vouchers.push(v);
             save_workspace(&ws)?;
@@ -525,6 +613,72 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
             let rep = run_indian_audit(comp, p, fy);
             serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())
         }
+        "start_webhook_server" => {
+            let comp = ws
+                .companies
+                .iter()
+                .find(|c| c.id == ws.active_company_id)
+                .unwrap_or(&ws.companies[0]);
+            let port = args
+                .get("port")
+                .and_then(|v| v.as_u64())
+                .map(|p| p as u16)
+                .unwrap_or(comp.portals.webhook_port);
+            let secret = comp.portals.webhook_secret.clone();
+            let mut slot = mcp_webhook_slot().lock().map_err(|e| e.to_string())?;
+            if let Some(existing) = slot.as_ref() {
+                return Ok(format!("Axum Webhook server already running at {}", existing.url));
+            }
+            let handle = spawn_api_server_thread(sqlite_db_path(), port, secret)?;
+            let url = handle.url.clone();
+            *slot = Some(handle);
+            Ok(format!("Started Axum JSON API & Webhook server at {}", url))
+        }
+        "stop_webhook_server" => {
+            let mut slot = mcp_webhook_slot().lock().map_err(|e| e.to_string())?;
+            if let Some(handle) = slot.take() {
+                let url = handle.url.clone();
+                handle.stop();
+                Ok(format!("Stopped Axum JSON API & Webhook server ({})", url))
+            } else {
+                Ok("Axum JSON API & Webhook server is not currently running".to_string())
+            }
+        }
         _ => Err(format!("Unknown tool: {}", name)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_mcp_server_handle_and_tools_schema() {
+        let tools = mcp_tools_schema();
+        assert!(tools.iter().any(|t| t["name"] == "start_webhook_server"));
+        assert!(tools.iter().any(|t| t["name"] == "stop_webhook_server"));
+
+        let init = handle_mcp_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize"
+        }))
+        .unwrap();
+        assert_eq!(init["result"]["serverInfo"]["name"], "tcraft-mcp");
+
+        let (tx_stop, rx_stop) = tokio::sync::oneshot::channel::<()>();
+        let jh = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async move {
+                let _ = rx_stop.await;
+            });
+        });
+        let handle = McpServerHandle {
+            url: "http://127.0.0.1:8788".into(),
+            shutdown_tx: Some(tx_stop),
+            join_handle: Some(jh),
+        };
+        assert_eq!(handle.url, "http://127.0.0.1:8788");
+        handle.stop();
     }
 }
