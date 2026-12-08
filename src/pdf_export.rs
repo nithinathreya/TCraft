@@ -121,6 +121,7 @@ fn pdf_escape(s: &str) -> String {
             '(' => "\\(",
             ')' => "\\)",
             '\\' => "\\\\",
+            c if c.is_ascii_control() => continue,
             c if c.is_ascii() => {
                 out.push(c);
                 continue;

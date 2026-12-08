@@ -145,6 +145,37 @@ impl KpiTileKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TextBoxAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+impl TextBoxAlign {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Center => "Center",
+            Self::Right => "Right",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn to_egui_align(&self) -> egui::Align {
+        match self {
+            Self::Left => egui::Align::Min,
+            Self::Center => egui::Align::Center,
+            Self::Right => egui::Align::Max,
+        }
+    }
+
+    pub fn all() -> &'static [Self] {
+        &[Self::Left, Self::Center, Self::Right]
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
@@ -158,6 +189,12 @@ pub struct ThemeConfig {
     pub corner_radius: f32,
     pub font_scale: f32,
     pub compact_mode: bool,
+    pub font_family: crate::font_engine::FontFamilyChoice,
+    pub custom_font_path: String,
+    pub input_height: f32,
+    pub input_width: f32,
+    pub input_align: TextBoxAlign,
+    pub button_height: f32,
     // Rearrangeable UI layout
     pub shortcut_bar_position: SidebarPosition,
     pub top_bar_position: TopBarPosition,
@@ -210,6 +247,12 @@ impl ThemeConfig {
                 ],
                 hidden_kpis: Vec::new(),
                 swap_menu_columns: false,
+                font_family: crate::font_engine::FontFamilyChoice::Inter,
+                custom_font_path: String::new(),
+                input_height: 26.0,
+                input_width: 220.0,
+                input_align: TextBoxAlign::Left,
+                button_height: 26.0,
             },
             ThemePreset::FrappeBooks => Self {
                 preset,
@@ -238,6 +281,12 @@ impl ThemeConfig {
                 ],
                 hidden_kpis: Vec::new(),
                 swap_menu_columns: false,
+                font_family: crate::font_engine::FontFamilyChoice::Inter,
+                custom_font_path: String::new(),
+                input_height: 26.0,
+                input_width: 220.0,
+                input_align: TextBoxAlign::Left,
+                button_height: 26.0,
             },
             ThemePreset::ZohoBooks => Self {
                 preset,
@@ -266,6 +315,12 @@ impl ThemeConfig {
                 ],
                 hidden_kpis: Vec::new(),
                 swap_menu_columns: false,
+                font_family: crate::font_engine::FontFamilyChoice::Inter,
+                custom_font_path: String::new(),
+                input_height: 26.0,
+                input_width: 220.0,
+                input_align: TextBoxAlign::Left,
+                button_height: 26.0,
             },
             ThemePreset::QuickBooks => Self {
                 preset,
@@ -294,6 +349,12 @@ impl ThemeConfig {
                 ],
                 hidden_kpis: Vec::new(),
                 swap_menu_columns: false,
+                font_family: crate::font_engine::FontFamilyChoice::Inter,
+                custom_font_path: String::new(),
+                input_height: 26.0,
+                input_width: 220.0,
+                input_align: TextBoxAlign::Left,
+                button_height: 26.0,
             },
             ThemePreset::Odoo => Self {
                 preset,
@@ -322,6 +383,12 @@ impl ThemeConfig {
                 ],
                 hidden_kpis: Vec::new(),
                 swap_menu_columns: true,
+                font_family: crate::font_engine::FontFamilyChoice::Inter,
+                custom_font_path: String::new(),
+                input_height: 26.0,
+                input_width: 220.0,
+                input_align: TextBoxAlign::Left,
+                button_height: 26.0,
             },
         }
     }
@@ -391,22 +458,34 @@ pub fn apply_theme_to_egui(ctx: &Context, cfg: &ThemeConfig) {
     visuals.widgets.noninteractive.rounding = rounding;
 
     visuals.widgets.inactive.rounding = rounding;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border);
+    visuals.widgets.inactive.bg_fill = if cfg.dark_mode {
+        Color32::from_rgb(38, 43, 52)
+    } else {
+        Color32::from_rgb(248, 250, 252)
+    };
     visuals.widgets.hovered.rounding = rounding;
     visuals.widgets.active.rounding = rounding;
     visuals.widgets.open.rounding = rounding;
 
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, primary);
+    visuals.text_cursor.stroke = Stroke::new(2.0_f32, primary);
     visuals.window_rounding = rounding;
 
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
+    let input_h = cfg.input_height.clamp(20.0, 42.0);
+    let input_w = cfg.input_width.clamp(120.0, 420.0);
+    let btn_pad_y = ((cfg.button_height.clamp(20.0, 42.0) - 16.0) * 0.5).clamp(2.0, 12.0);
+    style.spacing.interact_size = egui::vec2(40.0, input_h);
+    style.spacing.text_edit_width = input_w;
     if cfg.compact_mode {
         style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-        style.spacing.button_padding = egui::vec2(6.0, 3.0);
+        style.spacing.button_padding = egui::vec2(7.0, btn_pad_y.min(4.0));
     } else {
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(8.0, 5.0);
+        style.spacing.button_padding = egui::vec2(10.0, btn_pad_y);
     }
     let scale = cfg.font_scale.clamp(0.85, 1.3);
     for (text_style, font_id) in style.text_styles.iter_mut() {

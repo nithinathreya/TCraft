@@ -20,7 +20,9 @@ impl ShortcutBinding {
 
 pub fn default_shortcuts() -> Vec<ShortcutBinding> {
     vec![
-        ShortcutBinding { action_id: "goto".into(), label: "Go To Menu".into(), modifier: "Alt".into(), key: "G".into() },
+        ShortcutBinding { action_id: "goto".into(), label: "Go To (New Tab)".into(), modifier: "Alt".into(), key: "G".into() },
+        ShortcutBinding { action_id: "switch_to".into(), label: "Switch To (Open Tabs / Jump)".into(), modifier: "Ctrl".into(), key: "G".into() },
+        ShortcutBinding { action_id: "more_details".into(), label: "More Details (Voucher)".into(), modifier: "Ctrl".into(), key: "I".into() },
         ShortcutBinding { action_id: "settings".into(), label: "Company Settings".into(), modifier: "Alt".into(), key: "K".into() },
         ShortcutBinding { action_id: "calc".into(), label: "Calculator".into(), modifier: "Ctrl".into(), key: "N".into() },
         ShortcutBinding { action_id: "switch_company".into(), label: "Switch Company".into(), modifier: "None".into(), key: "F3".into() },
@@ -53,6 +55,81 @@ pub fn default_shortcuts() -> Vec<ShortcutBinding> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteAccessGrant {
+    pub id: String,
+    pub label: String,
+    pub role: UserRole,
+    pub token: String,
+    pub read_only: bool,
+    pub active: bool,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WhatsAppConfig {
+    pub default_country_code: String,
+    pub cloud_api_phone_id: String,
+    pub cloud_api_token: String,
+}
+
+impl Default for WhatsAppConfig {
+    fn default() -> Self {
+        Self {
+            default_country_code: "+91".into(),
+            cloud_api_phone_id: String::new(),
+            cloud_api_token: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoucherMoreDetails {
+    pub internal_notes: String,
+    pub party_relationship: String,
+    pub contact_person: String,
+    pub secondary_address: String,
+    pub order_no: String,
+    pub despatch_doc_no: String,
+    pub carrier_name: String,
+    pub destination: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedReportView {
+    pub id: String,
+    pub name: String,
+    pub screen_key: String,
+    pub include_post_dated: bool,
+    pub detailed_report: bool,
+    pub bs_vertical_format: bool,
+    pub gst_period: String,
+    pub daybook_filter: String,
+    pub ledger_id: String,
+    pub created_at: String,
+}
+
+impl Default for SavedReportView {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            screen_key: "BalanceSheet".into(),
+            include_post_dated: false,
+            detailed_report: true,
+            bs_vertical_format: false,
+            gst_period: String::new(),
+            daybook_filter: String::new(),
+            ledger_id: String::new(),
+            created_at: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceData {
     pub companies: Vec<Company>,
     pub active_company_id: String,
@@ -63,6 +140,32 @@ pub struct WorkspaceData {
     pub default_export_dir: String,
     #[serde(default)]
     pub theme: crate::theme_engine::ThemeConfig,
+    #[serde(default)]
+    pub setup_mode: crate::auth::SetupMode,
+    #[serde(default)]
+    pub auth_users: Vec<crate::auth::AuthUser>,
+    #[serde(default = "crate::cloud_sync::default_cloud_connectors")]
+    pub cloud_connectors: Vec<crate::cloud_sync::CloudConnectorConfig>,
+    #[serde(default)]
+    pub remote_dbs: Vec<crate::cloud_sync::RemoteDbConfig>,
+    #[serde(default)]
+    pub pos_shifts: Vec<crate::pos::PosShiftSession>,
+    #[serde(default)]
+    pub pos_held_bills: Vec<crate::pos::PosHeldBill>,
+    #[serde(default)]
+    pub remote_grants: Vec<RemoteAccessGrant>,
+    #[serde(default)]
+    pub whatsapp: WhatsAppConfig,
+    #[serde(default)]
+    pub lan_bind_all_interfaces: bool,
+    #[serde(default)]
+    pub lan_peer_url: String,
+    #[serde(default)]
+    pub workspace_revision: u64,
+    #[serde(default)]
+    pub saved_views: Vec<SavedReportView>,
+    #[serde(default)]
+    pub voucher_more_details: std::collections::HashMap<String, VoucherMoreDetails>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -647,6 +750,8 @@ pub struct StockItem {
     pub opening_rate: f64,
     pub standard_selling_price: f64,
     pub is_service: bool,
+    #[serde(default)]
+    pub barcode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

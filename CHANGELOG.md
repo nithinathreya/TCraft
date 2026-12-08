@@ -2,6 +2,25 @@
 
 All notable changes to **TCraft** are documented in this file.
 
+## [0.0.7-alpha] - 2026-12-08
+
+### Added
+- **Point of Sale (POS) & Barcode Scanning (`pos.rs`, `ui.rs`)**: Added full POS Billing mode with item catalog, barcode lookup & scanner input, cart/tender/change calculation, shift open/close reconciliation, and compact POS receipt PDF export.
+- **LAN Sync, Browser Reports & Remote/Cloud Connectors (`lan_sync.rs`, `cloud_sync.rs`, `api_server.rs`)**: Added LAN server binding (`0.0.0.0:8787`), physical NIC IP priority detection, Remote Access Token grants (`Admin`/`Accountant`/`Auditor`/`Viewer`, Read-Only mode), live HTML Browser Reports (`/reports`, Balance Sheet, P&L, Trial Balance, GST, Day Book, Invoice Print), and Remote DB / Cloud Sync connectors.
+- **WhatsApp Invoice & PDF Sharing (`whatsapp_share.rs`, `ui.rs`)**: Added `wa.me` invoice summary sharing, WhatsApp Business Cloud API text & PDF document upload (`send_whatsapp_cloud_pdf`), and OS file manager PDF reveal.
+- **Full 22,616-Code Indian GST HSN/SAC Directory (`hsn_sac.rs`, `assets/hsn_sac_master.csv`)**: Embedded the complete Indian GST HSN & SAC master catalog (`01`–`99`) with instant search during Stock Item creation and editing.
+- **Navigation, Multi-Tasking & UI Engine (`ui_engine.rs`, `ui.rs`)**: Added `Alt+G` (Go To), `Ctrl+G` (Switch To), `Ctrl+I` (More Details), Multi-Tasking open tabs, Saved Report Views, automatic focus on the first textbox of each tab, and a reusable `ui_engine.rs` layout/modal helper layer.
+- **Open-Source Font Engine (`font_engine.rs`, `assets/fonts/`)**: Bundled Inter, IBM Plex Sans, JetBrains Mono, and Noto Sans fonts with custom `.ttf`/`.otf` loading.
+- **Role-Based Authentication (`auth.rs`)**: Added multi-user authentication with `Admin`, `Accountant`, `Auditor`, and `Viewer` roles and Setup Wizard.
+
+### Security & Changed
+- **Strong Cryptography & Key Derivation (`auth.rs`, `backup_scheduler.rs`)**: Upgraded password hashing and `.tcbak` sealed backup key derivation to **PBKDF2-HMAC-SHA256 (100,000 iterations)** with OS CSPRNG (`OsRng`) salts/nonces (`TCBAK2`, backward-compatible with `TCBAK1`) and constant-time comparison (`constant_time_eq`).
+- **API, LAN & Webhook Hardening (`api_server.rs`, `mcp.rs`, `sqlite_store.rs`)**: Enforced **fail-closed LAN token authentication**, write-role checks, and **HMAC-SHA256** canonical webhook signatures with replay protection; redacted secrets in LAN `/api/v1/workspace` responses and SQLite JSON exports; added `/mcp` `Host` header validation and export path confinement.
+- **UI RBAC & Injection Neutralization (`ui.rs`, `excel_export.rs`, `xml_exchange.rs`, `whatsapp_share.rs`, `pdf_export.rs`, `pdf_import.rs`, `upi.rs`)**: Gated admin operations behind `is_current_user_admin()`, masked remote tokens, neutralized Excel formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`), fixed single-pass XML unescaping, and hardened file/URL/float validation.
+- **Verification Suite**: Expanded automated unit & verification tests to **48 passing tests**.
+
+---
+
 ## [0.0.6-alpha] - 2026-12-05
 
 ### Added

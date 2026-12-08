@@ -20,6 +20,10 @@ pub struct ParsedPdfInvoice {
 }
 
 pub fn parse_pdf_invoice_file(path: &Path) -> Result<ParsedPdfInvoice, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("Could not inspect PDF file: {}", e))?;
+    if !meta.is_file() || meta.len() > 25 * 1024 * 1024 {
+        return Err("PDF file must be a regular file under 25 MB".into());
+    }
     let bytes = fs::read(path).map_err(|e| format!("Could not read PDF file: {}", e))?;
     if !bytes.starts_with(b"%PDF") {
         return Err("Selected file is not a valid PDF (%PDF header missing)".into());
@@ -170,7 +174,9 @@ fn extract_number_after(s: &str, key: &str) -> Option<f64> {
             .filter(|c| c.is_ascii_digit() || *c == '.')
             .collect();
         if let Ok(v) = cleaned.parse::<f64>() {
-            return Some(v);
+            if v.is_finite() {
+                return Some(v);
+            }
         }
     }
     None

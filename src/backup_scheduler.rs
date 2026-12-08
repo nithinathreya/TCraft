@@ -13,9 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-const MAGIC: &[u8; 6] = b"TCBAK1";
+const MAGIC_V1: &[u8; 6] = b"TCBAK1";
+const MAGIC_V2: &[u8; 6] = b"TCBAK2";
+const BACKUP_PBKDF2_ITERS: u32 = 100_000;
 
-fn derive_aes_key(passphrase: &str) -> [u8; 32] {
+fn derive_aes_key_v1(passphrase: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"TCRAFT_BACKUP_KEY_V1:");
     hasher.update(passphrase.as_bytes());
@@ -25,25 +27,31 @@ fn derive_aes_key(passphrase: &str) -> [u8; 32] {
     key
 }
 
-fn generate_nonce_12() -> [u8; 12] {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(1);
-    let mut hasher = Sha256::new();
-    hasher.update(nanos.to_le_bytes());
-    let digest = hasher.finalize();
+fn derive_aes_key_v2(passphrase: &str, salt: &[u8]) -> [u8; 32] {
+    crate::auth::pbkdf2_hmac_sha256(passphrase.as_bytes(), salt, BACKUP_PBKDF2_ITERS)
+}
+
+fn generate_csprng_12() -> [u8; 12] {
     let mut n = [0u8; 12];
-    n.copy_from_slice(&digest[..12]);
+    crate::auth::csprng_bytes(&mut n);
     n
 }
 
-/// Compresses `db_path` with Gzip and encrypts/seals it using AES-256-GCM into a `.tcbak` archive.
+fn generate_csprng_16() -> [u8; 16] {
+    let mut s = [0u8; 16];
+    crate::auth::csprng_bytes(&mut s);
+    s
+}
+
+/// Compresses `db_path` with Gzip and encrypts/seals it using AES-256-GCM + PBKDF2-HMAC-SHA256 into a `.tcbak` archive.
 pub fn create_encrypted_backup(
     db_path: &Path,
     out_dir: &Path,
     passphrase: &str,
 ) -> Result<PathBuf, String> {
+    if passphrase.len() < 8 {
+        return Err("Backup passphrase must be at least 8 characters".into());
+    }
     if !db_path.exists() {
         return Err(format!("Database file not found: {}", db_path.display()));
     }
@@ -54,9 +62,10 @@ pub fn create_encrypted_backup(
     encoder.write_all(&raw_bytes).map_err(|e| e.to_string())?;
     let compressed = encoder.finish().map_err(|e| e.to_string())?;
 
-    let key = derive_aes_key(passphrase);
+    let salt = generate_csprng_16();
+    let key = derive_aes_key_v2(passphrase, &salt);
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
-    let nonce_bytes = generate_nonce_12();
+    let nonce_bytes = generate_csprng_12();
     let nonce = Nonce::from_slice(&nonce_bytes);
     let ciphertext = cipher
         .encrypt(nonce, compressed.as_ref())
@@ -64,28 +73,40 @@ pub fn create_encrypted_backup(
 
     let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
     let out_path = out_dir.join(format!("TCraft_Sealed_Backup_{}.tcbak", ts));
-    let mut out = Vec::with_capacity(MAGIC.len() + 12 + ciphertext.len());
-    out.extend_from_slice(MAGIC);
+    let mut out = Vec::with_capacity(MAGIC_V2.len() + 16 + 12 + ciphertext.len());
+    out.extend_from_slice(MAGIC_V2);
+    out.extend_from_slice(&salt);
     out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&ciphertext);
     fs::write(&out_path, out).map_err(|e| e.to_string())?;
     Ok(out_path)
 }
 
-/// Verifies, decrypts, and decompresses a `.tcbak` sealed backup archive.
+/// Verifies, decrypts, and decompresses a `.tcbak` sealed backup archive (supports V2 PBKDF2 & legacy V1).
 pub fn restore_encrypted_backup(
     tcbak_path: &Path,
     passphrase: &str,
     dest_db_path: &Path,
 ) -> Result<(), String> {
     let data = fs::read(tcbak_path).map_err(|e| e.to_string())?;
-    if data.len() < MAGIC.len() + 12 || &data[..6] != MAGIC {
+    if data.len() < 18 {
         return Err("Invalid .tcbak backup header".into());
     }
-    let nonce = Nonce::from_slice(&data[6..18]);
-    let ciphertext = &data[18..];
+    let (key, nonce_slice, ciphertext) = if &data[..6] == MAGIC_V2 {
+        if data.len() < 6 + 16 + 12 {
+            return Err("Truncated TCBAK2 backup archive".into());
+        }
+        let salt = &data[6..22];
+        let nonce = &data[22..34];
+        let ct = &data[34..];
+        (derive_aes_key_v2(passphrase, salt), nonce, ct)
+    } else if &data[..6] == MAGIC_V1 {
+        (derive_aes_key_v1(passphrase), &data[6..18], &data[18..])
+    } else {
+        return Err("Invalid .tcbak backup header".into());
+    };
 
-    let key = derive_aes_key(passphrase);
+    let nonce = Nonce::from_slice(nonce_slice);
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
     let compressed = cipher
         .decrypt(nonce, ciphertext)

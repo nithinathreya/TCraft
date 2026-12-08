@@ -61,9 +61,23 @@ pub fn spawn_mcp_server_thread(port: u16) -> Result<McpServerHandle, String> {
                 .route("/mcp/health", get(|| async { Json(json!({ "status": "ok", "server": "tcraft-mcp" })) }))
                 .route(
                     "/mcp",
-                    post(|Json(req): Json<Value>| async move {
+                    post(|headers: axum::http::HeaderMap, Json(req): Json<Value>| async move {
+                        let host_ok = headers
+                            .get("host")
+                            .and_then(|v| v.to_str().ok())
+                            .map(|h| {
+                                let host_only = h.split(':').next().unwrap_or("");
+                                host_only.eq_ignore_ascii_case("localhost") || host_only == "127.0.0.1"
+                            })
+                            .unwrap_or(true);
+                        if !host_ok {
+                            return (
+                                axum::http::StatusCode::FORBIDDEN,
+                                Json(json!({ "jsonrpc": "2.0", "error": { "code": -32000, "message": "Forbidden Host header" } })),
+                            );
+                        }
                         let resp = handle_mcp_request(&req).unwrap_or_else(|| json!({ "jsonrpc": "2.0", "result": null }));
-                        Json(resp)
+                        (axum::http::StatusCode::OK, Json(resp))
                     }),
                 );
             if let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) {
@@ -275,6 +289,48 @@ pub fn mcp_tools_schema() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": {} }
         }),
     ]
+}
+
+fn validate_mcp_export_path(raw: &str, required_ext: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Export path cannot be empty".into());
+    }
+    let candidate = PathBuf::from(trimmed);
+    for comp in candidate.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err("Path traversal ('..') is not allowed in MCP export path".into());
+        }
+    }
+    let ext_ok = candidate
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case(required_ext))
+        .unwrap_or(false);
+    if !ext_ok {
+        return Err(format!("Export path must have .{} extension", required_ext));
+    }
+    let resolved = if candidate.is_absolute() {
+        candidate
+    } else {
+        std::env::temp_dir().join("tcraft_exports").join(candidate)
+    };
+    if let Some(parent) = resolved.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Invalid export directory: {}", e))?;
+        let canon_parent = std::fs::canonicalize(parent).map_err(|e| e.to_string())?;
+        let canon_tmp = std::fs::canonicalize(std::env::temp_dir()).ok();
+        let home_dir = directories::UserDirs::new()
+            .and_then(|u| std::fs::canonicalize(u.home_dir()).ok());
+        let allowed = canon_tmp.as_ref().is_some_and(|t| canon_parent.starts_with(t))
+            || home_dir.as_ref().is_some_and(|h| canon_parent.starts_with(h));
+        if !allowed {
+            return Err("MCP export path must reside under user home or temp directory".into());
+        }
+        if let Some(fname) = resolved.file_name() {
+            return Ok(canon_parent.join(fname));
+        }
+    }
+    Err("Invalid MCP export path".into())
 }
 
 fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
@@ -560,21 +616,24 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                 .get("output_path")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing output_path")?;
+            let safe_out = validate_mcp_export_path(out, "xlsx")?;
             let from = args.get("from_date").and_then(|v| v.as_str()).unwrap_or("");
             let to = args.get("to_date").and_then(|v| v.as_str()).unwrap_or("");
             let comp = ws
                 .companies
                 .iter()
                 .find(|c| c.id == ws.active_company_id)
-                .unwrap_or(&ws.companies[0]);
-            let count = export_invoices_to_excel(&PathBuf::from(out), comp, from, to)?;
-            Ok(format!("Exported {} invoices to {}", count, out))
+                .or_else(|| ws.companies.first())
+                .ok_or("No company configured")?;
+            let count = export_invoices_to_excel(&safe_out, comp, from, to)?;
+            Ok(format!("Exported {} invoices to {}", count, safe_out.display()))
         }
         "export_invoice_pdf" => {
             let out = args
                 .get("output_path")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing output_path")?;
+            let safe_out = validate_mcp_export_path(out, "pdf")?;
             let vno = args.get("voucher_number").and_then(|v| v.as_str()).unwrap_or("");
             let tpl = match args.get("template").and_then(|v| v.as_str()).unwrap_or("classic") {
                 "modern" => InvoiceTemplate::ModernMinimal,
@@ -586,15 +645,16 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                 .companies
                 .iter()
                 .find(|c| c.id == ws.active_company_id)
-                .unwrap_or(&ws.companies[0]);
+                .or_else(|| ws.companies.first())
+                .ok_or("No company configured")?;
             let v = comp
                 .vouchers
                 .iter()
                 .find(|x| vno.is_empty() || x.voucher_number == vno)
                 .ok_or("Voucher not found")?;
             let bank = comp.bank_accounts.first();
-            export_invoice_pdf(&PathBuf::from(out), comp, v, tpl, bank)?;
-            Ok(format!("Exported {} to {}", v.voucher_number, out))
+            export_invoice_pdf(&safe_out, comp, v, tpl, bank)?;
+            Ok(format!("Exported {} to {}", v.voucher_number, safe_out.display()))
         }
         "prepare_audit_report" => {
             let p = match args.get("period").and_then(|v| v.as_str()).unwrap_or("yearly") {

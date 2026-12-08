@@ -3,27 +3,35 @@
 mod accounting;
 mod api_server;
 mod audit;
+mod auth;
 mod backup_scheduler;
 mod bill_allocation;
 mod brs;
 mod calculator;
 mod charts;
+mod cloud_sync;
 mod erp_extensions;
 mod excel_export;
+mod font_engine;
 mod gst;
 mod gst_ims;
 mod help_guide;
+mod hsn_sac;
+mod lan_sync;
 mod logistics;
 mod mcp;
 mod models;
 mod pdf_export;
 mod pdf_import;
+mod pos;
 mod sample_data;
 mod smart_find;
 mod sqlite_store;
 mod theme_engine;
 mod ui;
+mod ui_engine;
 mod upi;
+mod whatsapp_share;
 mod xml_exchange;
 
 #[cfg(test)]

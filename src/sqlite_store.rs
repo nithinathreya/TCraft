@@ -84,6 +84,23 @@ pub fn save_workspace_to_sqlite(db_path: &Path, ws: &WorkspaceData) -> Result<()
         serde_json::to_string(&ws.group_companies).map_err(|e| e.to_string())?;
     let shortcuts_json = serde_json::to_string(&ws.shortcuts).map_err(|e| e.to_string())?;
     let theme_json = serde_json::to_string(&ws.theme).map_err(|e| e.to_string())?;
+    let setup_mode_json = serde_json::to_string(&ws.setup_mode).map_err(|e| e.to_string())?;
+    let auth_users_json = serde_json::to_string(&ws.auth_users).map_err(|e| e.to_string())?;
+    let cloud_connectors_json =
+        serde_json::to_string(&ws.cloud_connectors).map_err(|e| e.to_string())?;
+    let remote_dbs_json = serde_json::to_string(&ws.remote_dbs).map_err(|e| e.to_string())?;
+    let pos_shifts_json = serde_json::to_string(&ws.pos_shifts).map_err(|e| e.to_string())?;
+    let pos_held_bills_json =
+        serde_json::to_string(&ws.pos_held_bills).map_err(|e| e.to_string())?;
+    let remote_grants_json =
+        serde_json::to_string(&ws.remote_grants).map_err(|e| e.to_string())?;
+    let whatsapp_json = serde_json::to_string(&ws.whatsapp).map_err(|e| e.to_string())?;
+    let lan_bind_str = if ws.lan_bind_all_interfaces { "1" } else { "0" };
+    let rev_str = ws.workspace_revision.to_string();
+    let saved_views_json =
+        serde_json::to_string(&ws.saved_views).map_err(|e| e.to_string())?;
+    let voucher_more_details_json =
+        serde_json::to_string(&ws.voucher_more_details).map_err(|e| e.to_string())?;
 
     let meta_pairs = [
         ("active_company_id", ws.active_company_id.as_str()),
@@ -91,6 +108,19 @@ pub fn save_workspace_to_sqlite(db_path: &Path, ws: &WorkspaceData) -> Result<()
         ("group_companies_json", group_companies_json.as_str()),
         ("shortcuts_json", shortcuts_json.as_str()),
         ("theme_json", theme_json.as_str()),
+        ("setup_mode_json", setup_mode_json.as_str()),
+        ("auth_users_json", auth_users_json.as_str()),
+        ("cloud_connectors_json", cloud_connectors_json.as_str()),
+        ("remote_dbs_json", remote_dbs_json.as_str()),
+        ("pos_shifts_json", pos_shifts_json.as_str()),
+        ("pos_held_bills_json", pos_held_bills_json.as_str()),
+        ("remote_grants_json", remote_grants_json.as_str()),
+        ("whatsapp_json", whatsapp_json.as_str()),
+        ("lan_bind_all_interfaces", lan_bind_str),
+        ("lan_peer_url", ws.lan_peer_url.as_str()),
+        ("workspace_revision", rev_str.as_str()),
+        ("saved_views_json", saved_views_json.as_str()),
+        ("voucher_more_details_json", voucher_more_details_json.as_str()),
     ];
     for (k, v) in meta_pairs {
         tx.execute(
@@ -206,6 +236,43 @@ pub fn load_workspace_from_sqlite(db_path: &Path) -> Result<Option<WorkspaceData
     let theme: crate::theme_engine::ThemeConfig = get_meta("theme_json")
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    let setup_mode: crate::auth::SetupMode = get_meta("setup_mode_json")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(crate::auth::SetupMode::Normal);
+    let auth_users: Vec<crate::auth::AuthUser> = get_meta("auth_users_json")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let cloud_connectors: Vec<crate::cloud_sync::CloudConnectorConfig> =
+        get_meta("cloud_connectors_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(crate::cloud_sync::default_cloud_connectors);
+    let remote_dbs: Vec<crate::cloud_sync::RemoteDbConfig> = get_meta("remote_dbs_json")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let pos_shifts: Vec<crate::pos::PosShiftSession> = get_meta("pos_shifts_json")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let pos_held_bills: Vec<crate::pos::PosHeldBill> = get_meta("pos_held_bills_json")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let remote_grants: Vec<crate::models::RemoteAccessGrant> = get_meta("remote_grants_json")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let whatsapp: crate::models::WhatsAppConfig = get_meta("whatsapp_json")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let lan_bind_all_interfaces = get_meta("lan_bind_all_interfaces").as_deref() == Some("1");
+    let lan_peer_url = get_meta("lan_peer_url").unwrap_or_default();
+    let workspace_revision = get_meta("workspace_revision")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(1);
+    let saved_views: Vec<crate::models::SavedReportView> = get_meta("saved_views_json")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let voucher_more_details: std::collections::HashMap<String, crate::models::VoucherMoreDetails> =
+        get_meta("voucher_more_details_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
 
     Ok(Some(WorkspaceData {
         companies,
@@ -214,6 +281,19 @@ pub fn load_workspace_from_sqlite(db_path: &Path) -> Result<Option<WorkspaceData
         shortcuts,
         default_export_dir,
         theme,
+        setup_mode,
+        auth_users,
+        cloud_connectors,
+        remote_dbs,
+        pos_shifts,
+        pos_held_bills,
+        remote_grants,
+        whatsapp,
+        lan_bind_all_interfaces,
+        lan_peer_url,
+        workspace_revision,
+        saved_views,
+        voucher_more_details,
     }))
 }
 
@@ -235,7 +315,7 @@ pub struct DatabaseTablesJson {
 
 /// Exports the entire SQLite database (all tables & JSON records) into a single `.json` file.
 pub fn export_database_as_json(db_path: &Path, out_path: &Path) -> Result<(), String> {
-    let ws = load_workspace_from_sqlite(db_path)?
+    let mut ws = load_workspace_from_sqlite(db_path)?
         .ok_or_else(|| "SQLite database has no companies to export".to_string())?;
     let conn = open_and_init(db_path)?;
 
@@ -350,6 +430,53 @@ pub fn export_database_as_json(db_path: &Path, out_path: &Path) -> Result<(), St
         }
     }
 
+    for u in &mut ws.auth_users {
+        u.password_hash = "[REDACTED]".into();
+        u.salt = "[REDACTED]".into();
+    }
+    for g in &mut ws.remote_grants {
+        g.token = "[REDACTED]".into();
+    }
+    for db in &mut ws.remote_dbs {
+        if !db.auth_token_or_password.is_empty() {
+            db.auth_token_or_password = "[REDACTED]".into();
+        }
+    }
+    for cc in &mut ws.cloud_connectors {
+        if !cc.access_token.is_empty() {
+            cc.access_token = "[REDACTED]".into();
+        }
+    }
+    if !ws.whatsapp.cloud_api_token.is_empty() {
+        ws.whatsapp.cloud_api_token = "[REDACTED]".into();
+    }
+    for c in &mut ws.companies {
+        if !c.portals.gst_gsp_client_secret.is_empty() {
+            c.portals.gst_gsp_client_secret = "[REDACTED]".into();
+        }
+        if !c.portals.webhook_secret.is_empty() {
+            c.portals.webhook_secret = "[REDACTED]".into();
+        }
+    }
+    for row in &mut meta_rows {
+        let is_secret = row
+            .get("key")
+            .and_then(|v| v.as_str())
+            .is_some_and(|k| {
+                matches!(
+                    k,
+                    "auth_users_json"
+                        | "remote_grants_json"
+                        | "remote_dbs_json"
+                        | "cloud_connectors_json"
+                        | "whatsapp_json"
+                )
+            });
+        if is_secret {
+            row["value"] = serde_json::json!("[REDACTED]");
+        }
+    }
+
     let dump = DatabaseJsonDump {
         exported_at_utc: chrono::Utc::now().to_rfc3339(),
         database_path: db_path.display().to_string(),
@@ -374,6 +501,10 @@ pub fn export_database_as_json(db_path: &Path, out_path: &Path) -> Result<(), St
 
 /// Imports/restores a full `WorkspaceData` from an exported database JSON file.
 pub fn import_database_from_json(json_path: &Path) -> Result<WorkspaceData, String> {
+    let meta = fs::metadata(json_path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > 100 * 1024 * 1024 {
+        return Err("JSON import file must be a regular file under 100 MB".into());
+    }
     let text = fs::read_to_string(json_path).map_err(|e| e.to_string())?;
     if let Ok(dump) = serde_json::from_str::<DatabaseJsonDump>(&text) {
         if !dump.workspace.companies.is_empty() {
@@ -438,8 +569,9 @@ pub fn run_chunked_migration_step(
     let mut stmt = conn
         .prepare("SELECT rowid, company_id, voucher_id, data_json FROM vouchers_index WHERE rowid > ?1 ORDER BY rowid ASC LIMIT ?2")
         .map_err(|e| e.to_string())?;
+    let limit_i64 = i64::try_from(chunk_size.max(1)).unwrap_or(1000);
     let rows = stmt
-        .query_map(params![state.last_migrated_rowid, chunk_size as i64], |r| {
+        .query_map(params![state.last_migrated_rowid, limit_i64], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -630,6 +762,7 @@ mod tests {
             opening_rate: 1000.0,
             standard_selling_price: 1500.0,
             is_service: true,
+            barcode: String::new(),
         });
         comp.employees.push(Employee {
             id: "emp_test_db".into(),

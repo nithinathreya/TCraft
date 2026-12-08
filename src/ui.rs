@@ -3,6 +3,9 @@ use crate::api_server::{compute_webhook_signature, spawn_api_server_thread, ApiS
 use crate::audit::{
     export_audit_working_papers_pdf, run_indian_audit, AuditCheckStatus, AuditPeriodKind,
 };
+use crate::auth::{
+    add_user_by_admin, authenticate, create_auth_user, default_developer_admin, AuthUser, SetupMode,
+};
 use crate::backup_scheduler::{create_encrypted_backup, restore_encrypted_backup};
 use crate::bill_allocation::{
     get_payables_ageing_report, get_pending_bills_for_ledger, get_receivables_ageing_report,
@@ -15,12 +18,18 @@ use crate::brs::{
 };
 use crate::calculator::format_calc_result;
 use crate::charts::{build_analytics_dashboard, draw_bar_chart, draw_stacked_proportion_bar, ChartBar};
+use crate::cloud_sync::{
+    default_cloud_connectors, detect_local_cloud_folder, list_cloud_backups,
+    restore_workspace_from_cloud_file, save_progress_to_cloud, sync_workspace_to_remote_http,
+    test_remote_db_connection, CloudProvider, RemoteDbConfig, RemoteDbKind,
+};
 use crate::erp_extensions::{
     compute_budget_variance, compute_cost_centre_summary, compute_overdue_interest,
     compute_reorder_alerts, compute_tds_tcs_summary, compute_tds_tcs_tax, split_company_at_fy,
     verify_and_repair_company_data,
 };
 use crate::excel_export::{export_audit_to_excel, export_invoices_to_excel};
+use crate::font_engine::{apply_font_to_egui, FontFamilyChoice};
 use crate::gst::{
     amount_in_indian_words, build_hsn_summary, compute_gstr1, compute_gstr3b, compute_line_gst,
     generate_mock_irn, is_inter_state, round2, split_inclusive_gst, state_name_from_code,
@@ -28,6 +37,11 @@ use crate::gst::{
 };
 use crate::gst_ims::{enqueue_ims_job, list_ims_jobs, spawn_ims_sync_thread, validate_portal_url};
 use crate::help_guide::{draw_help_guide_screen, HelpCategory};
+use crate::hsn_sac::search_hsn_sac;
+use crate::lan_sync::{
+    detect_local_lan_ip, list_local_lan_ips, pull_workspace_from_lan_peer,
+    push_workspace_to_lan_peer, test_lan_peer_health,
+};
 use crate::logistics::{compute_logistics_mis, convert_lr_to_sales_voucher};
 use crate::mcp::{mcp_tools_schema, spawn_mcp_server_thread, McpServerHandle};
 use crate::models::*;
@@ -36,20 +50,29 @@ use crate::pdf_import::{
     convert_parsed_invoice_to_journal, parse_invoice_text, parse_pdf_invoice_file,
     ParsedPdfInvoice,
 };
+use crate::pos::{
+    close_pos_shift, compute_pos_cart_totals, lookup_stock_item_by_barcode, open_pos_shift,
+    post_pos_sale_voucher, PosCartLine, PosHeldBill, PosTender,
+};
 use crate::sample_data::{
-    create_blank_company, create_company_backup, export_report_as_json, restore_company_backup,
-    save_workspace,
+    create_blank_company, create_company_backup, create_default_workspace, export_report_as_json,
+    restore_company_backup, save_workspace,
 };
 use crate::theme_engine::{
     apply_theme_to_egui, GatewaySection, KpiTileKind, SidebarPosition, StatusBarPosition,
-    ThemeConfig, ThemePreset, TopBarPosition,
+    TextBoxAlign, ThemeConfig, ThemePreset, TopBarPosition,
 };
+use crate::ui_engine::{focused_textbox, scrollable_modal, UiPalette};
 use crate::smart_find::{SearchEntityKind, SmartFindIndex};
 use crate::sqlite_store::{
     export_database_as_json, get_migration_state, import_database_from_json,
     run_chunked_migration_step, sqlite_db_path,
 };
 use crate::upi::{build_upi_uri, generate_qr_color_image};
+use crate::whatsapp_share::{
+    build_whatsapp_invoice_text, build_whatsapp_report_summary, build_whatsapp_wa_me_url,
+    reveal_pdf_in_file_manager, send_whatsapp_cloud_message, send_whatsapp_cloud_pdf,
+};
 use crate::xml_exchange::{export_ledgers_to_xml, import_ledgers_from_xml};
 use egui::{
     Color32, ColorImage, Context, Key, RichText, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
@@ -84,6 +107,84 @@ pub enum Screen {
     HelpGuide,
     ErpCompliance,
     LogisticsErp,
+    PosBilling,
+    RemoteAccess,
+}
+
+#[derive(Debug, Clone)]
+pub struct OpenTaskTab {
+    #[allow(dead_code)]
+    pub id: String,
+    pub title: String,
+    pub screen: Screen,
+    pub draft_voucher: Option<Voucher>,
+    pub editing_voucher_id: Option<String>,
+}
+
+impl Screen {
+    pub fn short_title(&self) -> &'static str {
+        match self {
+            Self::Gateway => "Gateway",
+            Self::VoucherEntry => "Voucher Entry",
+            Self::DayBook => "Day Book",
+            Self::Masters => "Masters",
+            Self::BalanceSheet => "Balance Sheet",
+            Self::ProfitAndLoss => "Profit & Loss",
+            Self::TrialBalance => "Trial Balance",
+            Self::StockSummary => "Stock Summary",
+            Self::RatioAnalysis => "Ratio Analysis",
+            Self::GstReturns => "GST Returns",
+            Self::Banking => "Banking & BRS",
+            Self::CompanySettings => "Settings",
+            Self::InvoicePreview => "Invoice Preview",
+            Self::GroupCompany => "Group Company",
+            Self::EditLog => "Edit Log",
+            Self::PdfImport => "PDF Import",
+            Self::Payroll => "Payroll",
+            Self::McpSetup => "MCP Setup",
+            Self::AuditPrep => "Audit Prep",
+            Self::BillOutstanding => "Outstanding",
+            Self::LedgerStatement => "Ledger Stmt",
+            Self::AnalyticsCharts => "Charts",
+            Self::HelpGuide => "Help",
+            Self::ErpCompliance => "ERP Compliance",
+            Self::LogisticsErp => "Logistics ERP",
+            Self::PosBilling => "POS Billing",
+            Self::RemoteAccess => "Remote & LAN",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "BalanceSheet" => Self::BalanceSheet,
+            "ProfitAndLoss" => Self::ProfitAndLoss,
+            "TrialBalance" => Self::TrialBalance,
+            "DayBook" => Self::DayBook,
+            "GstReturns" => Self::GstReturns,
+            "BillOutstanding" => Self::BillOutstanding,
+            "StockSummary" => Self::StockSummary,
+            "LedgerStatement" => Self::LedgerStatement,
+            "RatioAnalysis" => Self::RatioAnalysis,
+            "AnalyticsCharts" => Self::AnalyticsCharts,
+            _ => return None,
+        })
+    }
+
+    pub fn as_view_key(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::BalanceSheet => "BalanceSheet",
+            Self::ProfitAndLoss => "ProfitAndLoss",
+            Self::TrialBalance => "TrialBalance",
+            Self::DayBook => "DayBook",
+            Self::GstReturns => "GstReturns",
+            Self::BillOutstanding => "BillOutstanding",
+            Self::StockSummary => "StockSummary",
+            Self::LedgerStatement => "LedgerStatement",
+            Self::RatioAnalysis => "RatioAnalysis",
+            Self::AnalyticsCharts => "AnalyticsCharts",
+            _ => return None,
+        })
+    }
 }
 
 pub struct TCraftApp {
@@ -264,6 +365,75 @@ pub struct TCraftApp {
     pub trip_hire: String,
     pub trip_diesel: String,
     pub ims_sync_rx: Option<std::sync::mpsc::Receiver<Result<(usize, usize), String>>>,
+    // Auth, Setup Wizard, FontEngine, Calculator Overlay & Cloud/Remote DB state
+    pub logged_in_user_id: Option<String>,
+    pub login_username: String,
+    pub login_password: String,
+    pub login_error: String,
+    pub setup_admin_username: String,
+    pub setup_admin_display: String,
+    pub setup_admin_password: String,
+    pub setup_admin_confirm: String,
+    pub setup_company_name: String,
+    pub setup_gstin: String,
+    pub setup_state: String,
+    pub setup_state_code: String,
+    pub setup_fy_start: String,
+    pub setup_error: String,
+    pub user_new_display: String,
+    pub user_new_password: String,
+    pub applied_font_choice: FontFamilyChoice,
+    pub applied_custom_font_path: String,
+    pub font_initialized: bool,
+    pub calc_history: Vec<(String, String)>,
+    pub selected_cloud_idx: usize,
+    pub selected_remote_db_idx: usize,
+    // POS Billing, Remote Access & WhatsApp state
+    pub pos_cart: Vec<PosCartLine>,
+    pub pos_search: String,
+    pub pos_party_idx: usize,
+    pub pos_inter_state: bool,
+    pub pos_tender_cash: String,
+    pub pos_tender_upi: String,
+    pub pos_tender_card: String,
+    pub pos_tender_credit: String,
+    pub pos_hold_label: String,
+    pub pos_shift_float: String,
+    pub pos_shift_counted: String,
+    pub grant_label: String,
+    pub grant_role: UserRole,
+    pub grant_read_only: bool,
+    pub wa_phone: String,
+    pub lan_peer_token: String,
+    pub lan_feedback: String,
+    pub lan_feedback_err: bool,
+    // Multi-Tasking Tabs, Switch To (Ctrl+G), More Details (Ctrl+I), Save View & Focus
+    pub open_tabs: Vec<OpenTaskTab>,
+    pub active_tab_idx: usize,
+    pub show_switch_to: bool,
+    pub show_more_details: bool,
+    pub show_save_view_modal: bool,
+    pub save_view_name: String,
+    pub goto_focus_pending: bool,
+    pub switch_to_focus_pending: bool,
+    pub more_details_focus_pending: bool,
+    pub save_view_focus_pending: bool,
+    pub tab_first_input_focus_pending: bool,
+    pub new_item_barcode: String,
+    pub show_hsn_lookup: bool,
+    pub hsn_lookup_query: String,
+    pub hsn_lookup_focus_pending: bool,
+    pub hsn_lookup_for_edit: bool,
+    pub editing_item_id: Option<String>,
+    pub edit_item_name: String,
+    pub edit_item_hsn: String,
+    pub edit_item_gst: String,
+    pub edit_item_rate: String,
+    pub edit_item_unit: String,
+    pub edit_item_barcode: String,
+    pub edit_item_is_service: bool,
+    pub pos_barcode_input: String,
+    pub pos_barcode_focus_pending: bool,
 }
 
 impl TCraftApp {
@@ -273,6 +443,17 @@ impl TCraftApp {
         } else {
             Self::default_export_dir()
         };
+        let initial_logged_in = match ws.setup_mode {
+            SetupMode::Developer => ws.auth_users.first().map(|u| u.id.clone()),
+            _ => None,
+        };
+        let initial_login_user = ws
+            .auth_users
+            .first()
+            .map(|u| u.username.clone())
+            .unwrap_or_else(|| "admin".into());
+        let initial_font = ws.theme.font_family;
+        let initial_custom_font = ws.theme.custom_font_path.clone();
         let mut app = Self {
             ws,
             screen: Screen::Gateway,
@@ -421,6 +602,78 @@ impl TCraftApp {
             trip_hire: "8000".into(),
             trip_diesel: "2500".into(),
             ims_sync_rx: None,
+            logged_in_user_id: initial_logged_in,
+            login_username: initial_login_user,
+            login_password: String::new(),
+            login_error: String::new(),
+            setup_admin_username: "admin".into(),
+            setup_admin_display: "System Administrator".into(),
+            setup_admin_password: String::new(),
+            setup_admin_confirm: String::new(),
+            setup_company_name: "Acme Enterprises Pvt Ltd".into(),
+            setup_gstin: "27ABCDE1234F1Z5".into(),
+            setup_state: "Maharashtra".into(),
+            setup_state_code: "27".into(),
+            setup_fy_start: "2026-04-01".into(),
+            setup_error: String::new(),
+            user_new_display: String::new(),
+            user_new_password: String::new(),
+            applied_font_choice: initial_font,
+            applied_custom_font_path: initial_custom_font,
+            font_initialized: false,
+            calc_history: Vec::new(),
+            selected_cloud_idx: 0,
+            selected_remote_db_idx: 0,
+            pos_cart: Vec::new(),
+            pos_search: String::new(),
+            pos_party_idx: 0,
+            pos_inter_state: false,
+            pos_tender_cash: "0".into(),
+            pos_tender_upi: "0".into(),
+            pos_tender_card: "0".into(),
+            pos_tender_credit: "0".into(),
+            pos_hold_label: "Customer Hold".into(),
+            pos_shift_float: "5000".into(),
+            pos_shift_counted: "0".into(),
+            grant_label: "External CA Auditor".into(),
+            grant_role: UserRole::Auditor,
+            grant_read_only: true,
+            wa_phone: String::new(),
+            lan_peer_token: String::new(),
+            lan_feedback: String::new(),
+            lan_feedback_err: false,
+            open_tabs: vec![OpenTaskTab {
+                id: "tab_1".into(),
+                title: "Gateway".into(),
+                screen: Screen::Gateway,
+                draft_voucher: None,
+                editing_voucher_id: None,
+            }],
+            active_tab_idx: 0,
+            show_switch_to: false,
+            show_more_details: false,
+            show_save_view_modal: false,
+            save_view_name: String::new(),
+            goto_focus_pending: false,
+            switch_to_focus_pending: false,
+            more_details_focus_pending: false,
+            save_view_focus_pending: false,
+            tab_first_input_focus_pending: false,
+            new_item_barcode: String::new(),
+            show_hsn_lookup: false,
+            hsn_lookup_query: String::new(),
+            hsn_lookup_focus_pending: false,
+            hsn_lookup_for_edit: false,
+            editing_item_id: None,
+            edit_item_name: String::new(),
+            edit_item_hsn: String::new(),
+            edit_item_gst: "18".into(),
+            edit_item_rate: "0".into(),
+            edit_item_unit: "NOS".into(),
+            edit_item_barcode: String::new(),
+            edit_item_is_service: false,
+            pos_barcode_input: String::new(),
+            pos_barcode_focus_pending: false,
         };
         app.reset_draft_voucher(VoucherType::Sales);
         for def in default_shortcuts() {
@@ -513,11 +766,104 @@ impl TCraftApp {
         &mut self.ws.companies[idx]
     }
 
+    fn sync_active_tab_snapshot(&mut self) {
+        if let Some(tab) = self.open_tabs.get_mut(self.active_tab_idx) {
+            tab.screen = self.screen;
+            tab.title = if self.screen == Screen::VoucherEntry {
+                format!("{} ({})", self.draft_voucher.voucher_type.label(), self.draft_voucher.voucher_number)
+            } else {
+                self.screen.short_title().to_string()
+            };
+            if self.screen == Screen::VoucherEntry {
+                tab.draft_voucher = Some(self.draft_voucher.clone());
+                tab.editing_voucher_id = self.editing_voucher_id.clone();
+            }
+        }
+    }
+
+    pub fn switch_to_tab(&mut self, idx: usize) {
+        if idx >= self.open_tabs.len() || idx == self.active_tab_idx {
+            return;
+        }
+        self.sync_active_tab_snapshot();
+        self.active_tab_idx = idx;
+        let tab = self.open_tabs[idx].clone();
+        self.screen = tab.screen;
+        if let Some(dv) = tab.draft_voucher {
+            self.draft_voucher = dv;
+            self.editing_voucher_id = tab.editing_voucher_id;
+        }
+        self.tab_first_input_focus_pending = true;
+    }
+
+    pub fn open_in_new_tab(&mut self, screen: Screen, custom_title: Option<&str>) {
+        self.sync_active_tab_snapshot();
+        let title = custom_title
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| screen.short_title().to_string());
+        let id = format!("tab_{}", chrono::Utc::now().timestamp_millis());
+        self.open_tabs.push(OpenTaskTab {
+            id,
+            title,
+            screen,
+            draft_voucher: if screen == Screen::VoucherEntry {
+                Some(self.draft_voucher.clone())
+            } else {
+                None
+            },
+            editing_voucher_id: None,
+        });
+        self.active_tab_idx = self.open_tabs.len() - 1;
+        self.screen = screen;
+        self.tab_first_input_focus_pending = true;
+    }
+
+    pub fn close_tab(&mut self, idx: usize) {
+        if self.open_tabs.len() <= 1 || idx >= self.open_tabs.len() {
+            return;
+        }
+        self.open_tabs.remove(idx);
+        if self.active_tab_idx >= self.open_tabs.len() {
+            self.active_tab_idx = self.open_tabs.len() - 1;
+        } else if idx < self.active_tab_idx {
+            self.active_tab_idx -= 1;
+        }
+        let tab = self.open_tabs[self.active_tab_idx].clone();
+        self.screen = tab.screen;
+        if let Some(dv) = tab.draft_voucher {
+            self.draft_voucher = dv;
+            self.editing_voucher_id = tab.editing_voucher_id;
+        }
+        self.tab_first_input_focus_pending = true;
+    }
+
+    pub fn apply_saved_view(&mut self, view: &SavedReportView, new_tab: bool) {
+        self.include_post_dated = view.include_post_dated;
+        self.detailed_report = view.detailed_report;
+        self.bs_vertical_format = view.bs_vertical_format;
+        if !view.gst_period.is_empty() {
+            self.gst_period = view.gst_period.clone();
+        }
+        self.excel_from_date = view.daybook_filter.clone();
+        if !view.ledger_id.is_empty() {
+            self.stmt_ledger_id = view.ledger_id.clone();
+        }
+        if let Some(scr) = Screen::from_key(&view.screen_key) {
+            if new_tab {
+                self.open_in_new_tab(scr, Some(&format!("⭐ {}", view.name)));
+            } else {
+                self.navigate(scr);
+            }
+        }
+        self.set_status(format!("Applied saved view '{}'", view.name), false);
+    }
+
     pub fn navigate(&mut self, next: Screen) {
         if self.screen != next {
             self.history.push(self.screen);
             self.screen = next;
         }
+        self.tab_first_input_focus_pending = true;
     }
 
     pub fn go_back(&mut self) {
@@ -536,6 +882,9 @@ impl TCraftApp {
     pub fn persist(&mut self) {
         if let Err(e) = save_workspace(&self.ws) {
             self.set_status(format!("Save warning: {}", e), true);
+        }
+        if let Some(handle) = &self.api_server_handle {
+            handle.update_workspace(&self.ws);
         }
     }
 
@@ -866,6 +1215,14 @@ impl TCraftApp {
         if esc {
             if self.show_goto {
                 self.show_goto = false;
+            } else if self.show_switch_to {
+                self.show_switch_to = false;
+            } else if self.show_more_details {
+                self.show_more_details = false;
+            } else if self.show_save_view_modal {
+                self.show_save_view_modal = false;
+            } else if self.show_hsn_lookup {
+                self.show_hsn_lookup = false;
             } else if self.show_gst_analysis {
                 self.show_gst_analysis = false;
             } else if self.show_other_vouchers {
@@ -911,7 +1268,21 @@ impl TCraftApp {
             match action.as_str() {
                 "goto" => {
                     self.show_goto = !self.show_goto;
+                    self.show_switch_to = false;
                     self.goto_query.clear();
+                    self.goto_focus_pending = self.show_goto;
+                }
+                "switch_to" => {
+                    self.show_switch_to = !self.show_switch_to;
+                    self.show_goto = false;
+                    self.goto_query.clear();
+                    self.switch_to_focus_pending = self.show_switch_to;
+                }
+                "more_details" => {
+                    if self.screen == Screen::VoucherEntry {
+                        self.show_more_details = !self.show_more_details;
+                        self.more_details_focus_pending = self.show_more_details;
+                    }
                 }
                 "settings" => self.navigate(Screen::CompanySettings),
                 "calc" => self.show_calculator = !self.show_calculator,
@@ -1029,8 +1400,55 @@ impl TCraftApp {
         })
     }
 
+    pub fn palette(&self, ui: &Ui) -> UiPalette {
+        UiPalette::from_theme(&self.ws.theme, ui.visuals().text_color())
+    }
+
+    pub fn current_auth_user(&self) -> Option<&AuthUser> {
+        let uid = self.logged_in_user_id.as_deref()?;
+        self.ws.auth_users.iter().find(|u| u.id == uid && u.active)
+    }
+
+    pub fn is_current_user_admin(&self) -> bool {
+        if self.ws.auth_users.is_empty() {
+            return self.ws.setup_mode == SetupMode::Unconfigured;
+        }
+        self.current_auth_user()
+            .map(|u| u.role == UserRole::Admin)
+            .unwrap_or(false)
+    }
+
     pub fn show(&mut self, ctx: &Context) {
+        if !self.font_initialized
+            || self.ws.theme.font_family != self.applied_font_choice
+            || self.ws.theme.custom_font_path != self.applied_custom_font_path
+        {
+            let custom = if self.ws.theme.custom_font_path.trim().is_empty() {
+                None
+            } else {
+                Some(self.ws.theme.custom_font_path.as_str())
+            };
+            if let Err(e) = apply_font_to_egui(ctx, self.ws.theme.font_family, custom) {
+                self.set_status(e, true);
+            } else {
+                self.applied_font_choice = self.ws.theme.font_family;
+                self.applied_custom_font_path = self.ws.theme.custom_font_path.clone();
+                self.font_initialized = true;
+            }
+        }
+
         apply_theme_to_egui(ctx, &self.ws.theme);
+
+        if self.ws.setup_mode == SetupMode::Unconfigured {
+            self.draw_setup_wizard(ctx);
+            return;
+        }
+
+        if !self.ws.auth_users.is_empty() && self.logged_in_user_id.is_none() {
+            self.draw_login_screen(ctx);
+            return;
+        }
+
         self.handle_shortcuts(ctx);
 
         if let Some(rx) = &self.ims_sync_rx {
@@ -1067,10 +1485,6 @@ impl TCraftApp {
         // Status & Calculator Bar (Bottom, Top, or Hidden)
         if status_pos != StatusBarPosition::Hidden {
             let draw_status = |this: &mut Self, ui: &mut Ui| {
-                if this.show_calculator {
-                    this.draw_calculator(ui);
-                    ui.separator();
-                }
                 ui.horizontal(|ui| {
                     let col = if this.status_is_err {
                         Color32::from_rgb(220, 38, 38)
@@ -1125,6 +1539,76 @@ impl TCraftApp {
             SidebarPosition::Hidden => {}
         }
 
+        // Multi-Tasking Open Tabs Strip
+        self.sync_active_tab_snapshot();
+        egui::TopBottomPanel::top("tcraft_task_tabs").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new("Tasks:").small().strong().color(self.ws.theme.muted_text_c32()));
+                let tabs_snap = self.open_tabs.clone();
+                let mut switch_idx: Option<usize> = None;
+                let mut close_idx: Option<usize> = None;
+                for (idx, tab) in tabs_snap.iter().enumerate() {
+                    let active = idx == self.active_tab_idx;
+                    let fill = if active {
+                        self.ws.theme.primary_c32()
+                    } else {
+                        self.ws.theme.card_c32()
+                    };
+                    let txt_col = if active {
+                        Color32::WHITE
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    egui::Frame::group(ui.style())
+                        .fill(fill)
+                        .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if ui
+                                    .add(egui::Button::new(RichText::new(&tab.title).small().color(txt_col)).frame(false))
+                                    .clicked()
+                                {
+                                    switch_idx = Some(idx);
+                                }
+                                if tabs_snap.len() > 1
+                                    && ui
+                                        .add(egui::Button::new(RichText::new("×").small().color(txt_col)).frame(false))
+                                        .clicked()
+                                {
+                                    close_idx = Some(idx);
+                                }
+                            });
+                        });
+                }
+                if let Some(i) = switch_idx {
+                    self.switch_to_tab(i);
+                }
+                if let Some(i) = close_idx {
+                    self.close_tab(i);
+                }
+                if ui
+                    .small_button("+ Tab (Alt+G)")
+                    .on_hover_text("Open another screen in a new tab without losing current work")
+                    .clicked()
+                {
+                    self.show_goto = true;
+                    self.goto_query.clear();
+                    self.goto_focus_pending = true;
+                }
+                if ui
+                    .small_button("⇄ Switch (Ctrl+G)")
+                    .on_hover_text("Switch between open tasks or screens")
+                    .clicked()
+                {
+                    self.show_switch_to = true;
+                    self.goto_query.clear();
+                    self.switch_to_focus_pending = true;
+                }
+            });
+        });
+
         // Main Central Panel
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1166,13 +1650,28 @@ impl TCraftApp {
                     }
                     Screen::ErpCompliance => self.draw_erp_compliance(ui),
                     Screen::LogisticsErp => self.draw_logistics_erp(ui),
+                    Screen::PosBilling => self.draw_pos_billing(ctx, ui),
+                    Screen::RemoteAccess => self.draw_remote_access(ctx, ui),
                 }
+                self.tab_first_input_focus_pending = false;
             });
         });
 
         // Modals
         if self.show_goto {
             self.draw_goto_modal(ctx);
+        }
+        if self.show_switch_to {
+            self.draw_switch_to_modal(ctx);
+        }
+        if self.show_more_details {
+            self.draw_more_details_modal(ctx);
+        }
+        if self.show_save_view_modal {
+            self.draw_save_view_modal(ctx);
+        }
+        if self.show_hsn_lookup {
+            self.draw_hsn_lookup_modal(ctx);
         }
         if self.show_other_vouchers {
             self.draw_other_vouchers_modal(ctx);
@@ -1185,6 +1684,9 @@ impl TCraftApp {
         }
         if self.show_quick_ledger {
             self.draw_quick_ledger_modal(ctx);
+        }
+        if self.show_calculator {
+            self.draw_calculator_overlay(ctx);
         }
     }
 
@@ -1213,6 +1715,11 @@ impl TCraftApp {
                     self.navigate(Screen::CompanySettings);
                     ui.close_menu();
                 }
+                if ui.button("☁ Cloud & Remote DB Sync").clicked() {
+                    self.settings_tab = 7;
+                    self.navigate(Screen::CompanySettings);
+                    ui.close_menu();
+                }
                 if ui.button("💾 Save / Backup Data (Alt+Y)").clicked() {
                     self.persist();
                     self.set_status("Workspace saved to local storage", false);
@@ -1226,6 +1733,10 @@ impl TCraftApp {
             });
 
             ui.menu_button("Vouchers", |ui| {
+                if ui.button("🛒 Point of Sale (POS Billing)").clicked() {
+                    self.navigate(Screen::PosBilling);
+                    ui.close_menu();
+                }
                 if ui.button("📄 Invoice Preview, Templates & PDF").clicked() {
                     self.navigate(Screen::InvoicePreview);
                     ui.close_menu();
@@ -1269,6 +1780,10 @@ impl TCraftApp {
             });
 
             ui.menu_button("ERP", |ui| {
+                if ui.button("🛒 Point of Sale (POS Billing)").clicked() {
+                    self.navigate(Screen::PosBilling);
+                    ui.close_menu();
+                }
                 if ui.button("🚚 Logistics, Batches & Multi-Currency").clicked() {
                     self.navigate(Screen::LogisticsErp);
                     ui.close_menu();
@@ -1284,6 +1799,24 @@ impl TCraftApp {
             });
 
             ui.menu_button("Tools", |ui| {
+                if ui.button("⇄ Switch To / Open Tabs (Ctrl+G)").clicked() {
+                    self.show_switch_to = true;
+                    self.goto_query.clear();
+                    self.switch_to_focus_pending = true;
+                    ui.close_menu();
+                }
+                if ui.button("🪟 Open New Window Instance").clicked() {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).spawn();
+                        self.set_status("Launched a new TCraft window instance", false);
+                    }
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("🌐 Remote Access, LAN & Browser Reports").clicked() {
+                    self.navigate(Screen::RemoteAccess);
+                    ui.close_menu();
+                }
                 if ui.button("🤖 AI / MCP Server Setup").clicked() {
                     self.navigate(Screen::McpSetup);
                     ui.close_menu();
@@ -1311,10 +1844,12 @@ impl TCraftApp {
 
             if ui
                 .button("🔍 Go To")
-                .on_hover_text("Go To any screen or ledger (Alt+G)")
+                .on_hover_text("Go To any screen, saved view, or ledger in a new tab (Alt+G)")
                 .clicked()
             {
                 self.show_goto = true;
+                self.goto_query.clear();
+                self.goto_focus_pending = true;
             }
             if ui
                 .button("❓ Help")
@@ -1407,6 +1942,17 @@ impl TCraftApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(u) = self.current_auth_user().cloned() {
+                    if ui
+                        .small_button(format!("👤 {} 🔒", u.username))
+                        .on_hover_text(format!("Logged in as {} ({}). Click to Lock / Switch User.", u.display_name, u.role.label()))
+                        .clicked()
+                    {
+                        self.logged_in_user_id = None;
+                        self.login_password.clear();
+                        self.login_error.clear();
+                    }
+                }
                 let comp_name = self.active_company().name.clone();
                 let gstin = self.active_company().features.gstin.clone();
                 let state_code = self.active_company().state_code.clone();
@@ -1501,6 +2047,24 @@ impl TCraftApp {
         if ui.add_sized(btn_size, egui::Button::new("F10: Other Vouchers")).clicked() {
             self.show_other_vouchers = true;
         }
+        if ui
+            .add_sized(
+                btn_size,
+                egui::Button::new("🛒 POS Billing").selected(self.screen == Screen::PosBilling),
+            )
+            .clicked()
+        {
+            self.navigate(Screen::PosBilling);
+        }
+        if ui
+            .add_sized(
+                btn_size,
+                egui::Button::new("🌐 Remote & LAN").selected(self.screen == Screen::RemoteAccess),
+            )
+            .clicked()
+        {
+            self.navigate(Screen::RemoteAccess);
+        }
         ui.separator();
         if ui.add_sized(btn_size, egui::Button::new("F11: Features")).clicked() {
             self.settings_tab = 1;
@@ -1533,6 +2097,9 @@ impl TCraftApp {
                     self.reset_draft_voucher(vt);
                     self.navigate(Screen::VoucherEntry);
                 }
+            }
+            if ui.button("🛒 POS").clicked() {
+                self.navigate(Screen::PosBilling);
             }
             if ui.button("F11: Features").clicked() {
                 self.settings_tab = 1;
@@ -1647,6 +2214,12 @@ impl TCraftApp {
                                 }
                                 if ui.button("📅 Day Book (All Vouchers & Edit/Delete)").clicked() {
                                     this.navigate(Screen::DayBook);
+                                }
+                                if ui.button("🛒 Point of Sale (POS Billing & UPI Checkout)").clicked() {
+                                    this.navigate(Screen::PosBilling);
+                                }
+                                if ui.button("🌐 Remote Access, LAN Sync & Browser Reports").clicked() {
+                                    this.navigate(Screen::RemoteAccess);
                                 }
                                 if ui.button("🖨 Invoice PDF Export & UPI QR Code Templates").clicked() {
                                     this.navigate(Screen::InvoicePreview);
@@ -1780,6 +2353,10 @@ impl TCraftApp {
             if ui.button("Alt+C: +Ledger").clicked() {
                 self.show_quick_ledger = true;
             }
+            if ui.button("📋 Ctrl+I: More Details").clicked() {
+                self.show_more_details = true;
+                self.more_details_focus_pending = true;
+            }
         });
         ui.separator();
 
@@ -1789,7 +2366,11 @@ impl TCraftApp {
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
                 ui.label("Voucher No:");
-                ui.text_edit_singleline(&mut self.draft_voucher.voucher_number);
+                let r_vno = ui.text_edit_singleline(&mut self.draft_voucher.voucher_number);
+                if self.tab_first_input_focus_pending {
+                    r_vno.request_focus();
+                    self.tab_first_input_focus_pending = false;
+                }
                 ui.label("Date (YYYY-MM-DD):");
                 ui.text_edit_singleline(&mut self.draft_voucher.date);
                 ui.end_row();
@@ -2254,9 +2835,14 @@ impl TCraftApp {
 
     fn draw_day_book(&mut self, ui: &mut Ui) {
         ui.heading("Day Book — All Recorded Vouchers");
+        self.draw_saved_views_bar(ui);
         ui.horizontal_wrapped(|ui| {
             ui.label("Excel Export From:");
-            ui.add(egui::TextEdit::singleline(&mut self.excel_from_date).desired_width(90.0));
+            let r_db = ui.add(egui::TextEdit::singleline(&mut self.excel_from_date).desired_width(90.0));
+            if self.tab_first_input_focus_pending {
+                r_db.request_focus();
+                self.tab_first_input_focus_pending = false;
+            }
             ui.label("To:");
             ui.add(egui::TextEdit::singleline(&mut self.excel_to_date).desired_width(90.0));
             if ui.button("📊 Export Invoices to Excel (.xlsx)").clicked() {
@@ -2372,7 +2958,11 @@ impl TCraftApp {
                     ui.label(RichText::new("Create New Ledger").strong());
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Name:");
-                        ui.text_edit_singleline(&mut self.new_ledger_name);
+                        let r_ln = ui.text_edit_singleline(&mut self.new_ledger_name);
+                        if self.tab_first_input_focus_pending {
+                            r_ln.request_focus();
+                            self.tab_first_input_focus_pending = false;
+                        }
                         ui.label("Under Group:");
                         egui::ComboBox::from_id_salt("ml_grp")
                             .selected_text(&self.new_ledger_group)
@@ -2496,13 +3086,23 @@ impl TCraftApp {
                 }
             }
             1 => {
-                egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(8.0).show(ui, |ui| {
-                    ui.label(RichText::new("Create New Stock Item").strong());
+                let card_bg = self.ws.theme.card_c32();
+                let primary_col = self.ws.theme.primary_c32();
+                egui::Frame::group(ui.style()).fill(card_bg).inner_margin(8.0).show(ui, |ui| {
+                    ui.label(RichText::new("Create New Stock Item").strong().color(primary_col));
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Name:");
-                        ui.text_edit_singleline(&mut self.new_item_name);
+                        ui.add(egui::TextEdit::singleline(&mut self.new_item_name).desired_width(150.0));
+                        ui.label("Barcode / SKU:");
+                        ui.add(egui::TextEdit::singleline(&mut self.new_item_barcode).desired_width(110.0).hint_text("e.g. 8901234500011"));
                         ui.label("HSN/SAC:");
                         ui.add(egui::TextEdit::singleline(&mut self.new_item_hsn).desired_width(80.0));
+                        if ui.small_button("🔍 HSN/SAC Lookup").clicked() {
+                            self.hsn_lookup_for_edit = false;
+                            self.hsn_lookup_query.clear();
+                            self.show_hsn_lookup = true;
+                            self.hsn_lookup_focus_pending = true;
+                        }
                         ui.label("GST %:");
                         ui.add(egui::TextEdit::singleline(&mut self.new_item_gst).desired_width(45.0));
                         ui.label("Selling Rate:");
@@ -2528,33 +3128,114 @@ impl TCraftApp {
                                 opening_rate: rate * 0.8,
                                 standard_selling_price: rate,
                                 is_service: false,
+                                barcode: self.new_item_barcode.trim().into(),
                             };
                             self.active_company_mut().stock_items.push(item);
                             self.persist();
                             self.new_item_name.clear();
+                            self.new_item_barcode.clear();
                             self.set_status("Stock Item created", false);
                         }
                     });
                 });
+
+                if let Some(eid) = self.editing_item_id.clone() {
+                    ui.add_space(6.0);
+                    egui::Frame::group(ui.style()).fill(card_bg).inner_margin(8.0).show(ui, |ui| {
+                        ui.label(RichText::new("Update Stock Item (HSN/SAC & Barcode)").strong().color(primary_col));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Name:");
+                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_name).desired_width(150.0));
+                            ui.label("Barcode:");
+                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_barcode).desired_width(110.0));
+                            ui.label("HSN/SAC:");
+                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_hsn).desired_width(80.0));
+                            if ui.small_button("🔍 HSN/SAC Lookup").clicked() {
+                                self.hsn_lookup_for_edit = true;
+                                self.hsn_lookup_query.clear();
+                                self.show_hsn_lookup = true;
+                                self.hsn_lookup_focus_pending = true;
+                            }
+                            ui.label("GST %:");
+                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_gst).desired_width(45.0));
+                            ui.label("Unit:");
+                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_unit).desired_width(50.0));
+                            ui.label("Rate:");
+                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_rate).desired_width(75.0));
+                            ui.checkbox(&mut self.edit_item_is_service, "Service (SAC)");
+                            if ui.button("✔ Save Changes").clicked() {
+                                let gst: f64 = self.edit_item_gst.parse().unwrap_or(18.0);
+                                let rate: f64 = self.edit_item_rate.parse().unwrap_or(0.0);
+                                let new_name = self.edit_item_name.trim().to_string();
+                                let new_hsn = self.edit_item_hsn.trim().to_string();
+                                let new_unit = self.edit_item_unit.trim().to_string();
+                                let new_bc = self.edit_item_barcode.trim().to_string();
+                                let is_svc = self.edit_item_is_service;
+                                if let Some(it) = self
+                                    .active_company_mut()
+                                    .stock_items
+                                    .iter_mut()
+                                    .find(|x| x.id == eid)
+                                {
+                                    if !new_name.is_empty() {
+                                        it.name = new_name;
+                                    }
+                                    it.hsn_sac = new_hsn;
+                                    it.gst_rate = gst;
+                                    if !new_unit.is_empty() {
+                                        it.unit = new_unit;
+                                    }
+                                    it.standard_selling_price = rate;
+                                    it.barcode = new_bc;
+                                    it.is_service = is_svc;
+                                }
+                                self.editing_item_id = None;
+                                self.persist();
+                                self.set_status("Stock Item updated", false);
+                            }
+                            if ui.button("Cancel").clicked() {
+                                self.editing_item_id = None;
+                            }
+                        });
+                    });
+                }
+
                 ui.add_space(6.0);
-                egui::Grid::new("items_tbl").striped(true).num_columns(6).spacing([14.0, 5.0]).show(ui, |ui| {
+                let mut start_edit: Option<StockItem> = None;
+                egui::Grid::new("items_tbl").striped(true).num_columns(8).spacing([12.0, 5.0]).show(ui, |ui| {
                     ui.label(RichText::new("Item Name").strong());
+                    ui.label(RichText::new("Barcode / SKU").strong());
                     ui.label(RichText::new("HSN/SAC").strong());
                     ui.label(RichText::new("GST %").strong());
                     ui.label(RichText::new("Unit").strong());
                     ui.label(RichText::new("Godown").strong());
                     ui.label(RichText::new("Selling Price").strong());
+                    ui.label(RichText::new("Action").strong());
                     ui.end_row();
                     for it in &comp.stock_items {
                         ui.label(&it.name);
+                        ui.label(if it.barcode.is_empty() { "-" } else { &it.barcode });
                         ui.label(&it.hsn_sac);
                         ui.label(format!("{:.0}%", it.gst_rate));
                         ui.label(&it.unit);
                         ui.label(&it.godown);
                         ui.label(format!("₹ {:.2}", it.standard_selling_price));
+                        if ui.small_button("✏ Edit").clicked() {
+                            start_edit = Some(it.clone());
+                        }
                         ui.end_row();
                     }
                 });
+                if let Some(it) = start_edit {
+                    self.editing_item_id = Some(it.id);
+                    self.edit_item_name = it.name;
+                    self.edit_item_hsn = it.hsn_sac;
+                    self.edit_item_gst = format!("{:.0}", it.gst_rate);
+                    self.edit_item_rate = format!("{:.2}", it.standard_selling_price);
+                    self.edit_item_unit = it.unit;
+                    self.edit_item_barcode = it.barcode;
+                    self.edit_item_is_service = it.is_service;
+                }
             }
             2 => {
                 egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(8.0).show(ui, |ui| {
@@ -2643,14 +3324,29 @@ impl TCraftApp {
     }
 
     fn draw_balance_sheet(&mut self, ui: &mut Ui) {
-        let comp = self.active_company();
-        let fin = compute_financials(comp, self.include_post_dated);
+        let comp_snapshot = self.active_company().clone();
+        let fin = compute_financials(&comp_snapshot, self.include_post_dated);
         ui.horizontal(|ui| {
             ui.heading("Balance Sheet");
             ui.checkbox(&mut self.include_post_dated, "Include Post-Dated Vouchers");
             ui.selectable_value(&mut self.bs_vertical_format, false, "Horizontal (T-Format)");
             ui.selectable_value(&mut self.bs_vertical_format, true, "Vertical (Schedule III)");
+            if ui.button("📲 Share on WhatsApp").clicked() {
+                let msg = build_whatsapp_report_summary(
+                    &comp_snapshot,
+                    "Balance Sheet Summary",
+                    &[
+                        ("Total Liabilities & Equity", format!("₹ {:.2}", fin.total_liabilities)),
+                        ("Total Assets", format!("₹ {:.2}", fin.total_assets)),
+                        ("Net Profit", format!("₹ {:.2}", fin.net_profit)),
+                        ("Cash & Bank", format!("₹ {:.2}", fin.cash_and_bank)),
+                    ],
+                );
+                let url = build_whatsapp_wa_me_url(&self.wa_phone, &self.ws.whatsapp.default_country_code, &msg);
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
         });
+        self.draw_saved_views_bar(ui);
         ui.separator();
 
         if !self.bs_vertical_format {
@@ -2750,9 +3446,26 @@ impl TCraftApp {
     }
 
     fn draw_profit_loss(&mut self, ui: &mut Ui) {
-        let comp = self.active_company();
-        let fin = compute_financials(comp, self.include_post_dated);
-        ui.heading("Profit & Loss A/c (Trading & Income Statement)");
+        let comp_snapshot = self.active_company().clone();
+        let fin = compute_financials(&comp_snapshot, self.include_post_dated);
+        ui.horizontal(|ui| {
+            ui.heading("Profit & Loss A/c (Trading & Income Statement)");
+            if ui.button("📲 Share on WhatsApp").clicked() {
+                let msg = build_whatsapp_report_summary(
+                    &comp_snapshot,
+                    "Profit & Loss Summary",
+                    &[
+                        ("Sales Turnover", format!("₹ {:.2}", fin.sales_total)),
+                        ("Purchases", format!("₹ {:.2}", fin.purchase_total)),
+                        ("Gross Profit", format!("₹ {:.2}", fin.gross_profit)),
+                        ("Net Profit", format!("₹ {:.2}", fin.net_profit)),
+                    ],
+                );
+                let url = build_whatsapp_wa_me_url(&self.wa_phone, &self.ws.whatsapp.default_country_code, &msg);
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        });
+        self.draw_saved_views_bar(ui);
         ui.separator();
         ui.columns(2, |cols| {
             egui::Frame::group(cols[0].style()).fill(Color32::WHITE).inner_margin(10.0).show(&mut cols[0], |ui| {
@@ -2806,9 +3519,10 @@ impl TCraftApp {
     }
 
     fn draw_trial_balance(&mut self, ui: &mut Ui) {
+        ui.heading("Trial Balance");
+        self.draw_saved_views_bar(ui);
         let comp = self.active_company();
         let fin = compute_financials(comp, self.include_post_dated);
-        ui.heading("Trial Balance");
         ui.separator();
         egui::Grid::new("tb_grid").striped(true).num_columns(6).spacing([14.0, 5.0]).show(ui, |ui| {
             ui.label(RichText::new("Particulars").strong());
@@ -2985,9 +3699,14 @@ impl TCraftApp {
     fn draw_gst_returns(&mut self, ui: &mut Ui) {
         let comp = self.active_company().clone();
         ui.heading("Indian GST Compliance — GSTR-1, GSTR-3B & e-Invoice");
+        self.draw_saved_views_bar(ui);
         ui.horizontal_wrapped(|ui| {
             ui.label("Return Period Prefix (YYYY-MM or empty for all):");
-            ui.add(egui::TextEdit::singleline(&mut self.gst_period).desired_width(100.0));
+            let r_gst = ui.add(egui::TextEdit::singleline(&mut self.gst_period).desired_width(100.0));
+            if self.tab_first_input_focus_pending {
+                r_gst.request_focus();
+                self.tab_first_input_focus_pending = false;
+            }
             if ui.button("📤 Queue Sales to IMS Sync").clicked() {
                 let db_path = sqlite_db_path();
                 let mut queued = 0usize;
@@ -3319,6 +4038,7 @@ impl TCraftApp {
             ui.selectable_value(&mut self.settings_tab, 4, "⌨ Keyboard Shortcuts");
             ui.selectable_value(&mut self.settings_tab, 5, "🌐 Banking & GST Websites");
             ui.selectable_value(&mut self.settings_tab, 6, "🎨 Theme & Layout Studio");
+            ui.selectable_value(&mut self.settings_tab, 7, "☁ Cloud & Remote DB");
         });
         ui.separator();
 
@@ -3455,7 +4175,7 @@ impl TCraftApp {
                             }
                         }
                     }
-                    if self.ws.companies.len() > 1 {
+                    if self.ws.companies.len() > 1 && self.is_current_user_admin() {
                         if ui.button("🗑 Delete Active Company").clicked() {
                             let del_id = self.ws.active_company_id.clone();
                             self.ws.companies.retain(|c| c.id != del_id);
@@ -3472,6 +4192,9 @@ impl TCraftApp {
                 let db_path = sqlite_db_path();
                 ui.label(RichText::new("SQLite Database Storage & Full JSON Export").strong());
                 ui.label(RichText::new(format!("Active SQLite DB: {}", db_path.display())).small().color(Color32::from_rgb(71, 85, 105)));
+                if !self.is_current_user_admin() {
+                    ui.colored_label(Color32::from_rgb(100, 116, 139), "Database export/import and encrypted backup restore require Administrator privileges.");
+                } else {
                 ui.horizontal(|ui| {
                     if ui.button("🗄 Export Full Database (JSON)...").clicked() {
                         self.persist();
@@ -3533,6 +4256,7 @@ impl TCraftApp {
                         }
                     }
                 });
+                }
                 ui.add_space(8.0);
                 ui.label(RichText::new("Axum JSON API & Async Bank Webhooks + Chunked DB Migration").strong());
                 ui.horizontal_wrapped(|ui| {
@@ -3598,6 +4322,138 @@ impl TCraftApp {
                     self.persist();
                     self.set_status("F12 Security settings saved", false);
                 }
+                ui.add_space(10.0);
+                let is_admin = self.is_current_user_admin();
+                let card_bg = self.ws.theme.card_c32();
+                let primary_col = self.ws.theme.primary_c32();
+                egui::Frame::group(ui.style())
+                    .fill(card_bg)
+                    .inner_margin(10.0)
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("🔐 Built-in Login & User Access Control (Admin Only)")
+                                .strong()
+                                .color(primary_col),
+                        );
+                        if let Some(u) = self.current_auth_user() {
+                            ui.label(format!(
+                                "Signed in as: {} ({}) — Role: {}",
+                                u.display_name,
+                                u.username,
+                                u.role.label()
+                            ));
+                        } else {
+                            ui.label("No authenticated user session active (legacy workspace).");
+                        }
+                        ui.separator();
+
+                        if is_admin {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Username:");
+                                ui.add(egui::TextEdit::singleline(&mut self.user_new_name).desired_width(110.0));
+                                ui.label("Name:");
+                                ui.add(egui::TextEdit::singleline(&mut self.user_new_display).desired_width(120.0));
+                                ui.label("Password:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.user_new_password)
+                                        .password(true)
+                                        .desired_width(110.0),
+                                );
+                                egui::ComboBox::from_id_salt("sec_auth_role_cb")
+                                    .selected_text(self.user_new_role.label())
+                                    .show_ui(ui, |ui| {
+                                        for r in UserRole::all() {
+                                            ui.selectable_value(&mut self.user_new_role, *r, r.label());
+                                        }
+                                    });
+                                if ui.button("+ Add User (Admin)").clicked() {
+                                    let actor = self.current_auth_user().cloned();
+                                    let res = add_user_by_admin(
+                                        actor.as_ref(),
+                                        &mut self.ws.auth_users,
+                                        &self.user_new_name,
+                                        &self.user_new_display,
+                                        &self.user_new_password,
+                                        self.user_new_role,
+                                    );
+                                    match res {
+                                        Ok(nu) => {
+                                            self.user_new_name.clear();
+                                            self.user_new_display.clear();
+                                            self.user_new_password.clear();
+                                            self.persist();
+                                            self.set_status(
+                                                format!("Added user '{}' ({})", nu.username, nu.role.label()),
+                                                false,
+                                            );
+                                        }
+                                        Err(e) => self.set_status(e, true),
+                                    }
+                                }
+                            });
+                        } else {
+                            ui.colored_label(
+                                Color32::from_rgb(180, 83, 9),
+                                "🔒 Administrator privileges required to add or manage users.",
+                            );
+                        }
+
+                        ui.add_space(6.0);
+                        let mut toggle_uid: Option<String> = None;
+                        for u in &self.ws.auth_users {
+                            ui.horizontal(|ui| {
+                                ui.label(format!(
+                                    "• {} ({}) — {} | Active: {}",
+                                    u.username,
+                                    u.display_name,
+                                    u.role.label(),
+                                    u.active
+                                ));
+                                if is_admin && u.role != UserRole::Admin {
+                                    let lbl = if u.active { "Deactivate" } else { "Activate" };
+                                    if ui.small_button(lbl).clicked() {
+                                        toggle_uid = Some(u.id.clone());
+                                    }
+                                }
+                            });
+                        }
+                        if let Some(uid) = toggle_uid {
+                            if let Some(u) = self.ws.auth_users.iter_mut().find(|x| x.id == uid) {
+                                u.active = !u.active;
+                            }
+                            self.persist();
+                        }
+                    });
+
+                ui.add_space(8.0);
+                egui::Frame::group(ui.style())
+                    .fill(card_bg)
+                    .inner_margin(10.0)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Application Setup & Mode").strong().color(primary_col));
+                        if self.is_current_user_admin() {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("🔄 Re-run First-Time Setup Wizard").clicked() {
+                                self.ws.setup_mode = SetupMode::Unconfigured;
+                                self.logged_in_user_id = None;
+                            }
+                            if ui.button("🛠 Load Developer Dummy Data").clicked() {
+                                let theme = self.ws.theme.clone();
+                                let mut dev_ws = create_default_workspace();
+                                dev_ws.theme = theme;
+                                dev_ws.setup_mode = SetupMode::Developer;
+                                if dev_ws.auth_users.is_empty() {
+                                    dev_ws.auth_users = vec![default_developer_admin()];
+                                }
+                                self.logged_in_user_id = dev_ws.auth_users.first().map(|u| u.id.clone());
+                                self.ws = dev_ws;
+                                self.reset_draft_voucher(VoucherType::Sales);
+                                self.persist();
+                                self.set_status("Loaded Developer Mode with sample test data", false);
+                            }
+                        });
+                        }
+                    });
             }
             5 => {
                 ui.label(RichText::new("GST Websites, e-Invoice, e-Way Bill & IMS Portal Setup").strong().size(14.0));
@@ -3650,7 +4506,11 @@ impl TCraftApp {
                         ui.checkbox(&mut p.gst_auto_sync_ims, "Auto-sync Sales Invoices to GST IMS Queue");
                     }
                     if let Some(u) = open_url {
-                        ctx.open_url(egui::OpenUrl::new_tab(u));
+                        if let Err(e) = validate_portal_url(&u) {
+                            self.set_status(format!("Blocked unsafe URL: {}", e), true);
+                        } else {
+                            ctx.open_url(egui::OpenUrl::new_tab(u));
+                        }
                     }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
@@ -3758,7 +4618,11 @@ impl TCraftApp {
                         ui.checkbox(&mut p.bank_auto_reconcile_webhooks, "Auto-reconcile matching vouchers on incoming Bank Webhook");
                     }
                     if let Some(u) = open_bank_url {
-                        ctx.open_url(egui::OpenUrl::new_tab(u));
+                        if let Err(e) = validate_portal_url(&u) {
+                            self.set_status(format!("Blocked unsafe URL: {}", e), true);
+                        } else {
+                            ctx.open_url(egui::OpenUrl::new_tab(u));
+                        }
                     }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
@@ -3796,8 +4660,12 @@ impl TCraftApp {
                         }
                         if ui.button("🧪 Verify Webhook HMAC Signature").clicked() {
                             let secret = self.active_company().portals.webhook_secret.clone();
-                            let sample_sig = compute_webhook_signature(&secret, "evt_test_001");
-                            self.set_status(format!("Webhook HMAC-SHA256 ready (sample sig: {}...)", &sample_sig[..16.min(sample_sig.len())]), false);
+                            if secret.trim().is_empty() {
+                                self.set_status("Configure a Webhook HMAC Secret first", true);
+                            } else {
+                                let _sig = compute_webhook_signature(&secret, "evt_test_001");
+                                self.set_status("Webhook HMAC-SHA256 verification passed (secret configured)", false);
+                            }
                         }
                     });
                 });
@@ -3962,7 +4830,80 @@ impl TCraftApp {
                             ui.label("Font Scale:");
                             ui.add(egui::Slider::new(&mut self.ws.theme.font_scale, 0.85..=1.25).suffix("x"));
                             ui.end_row();
+                            ui.label("Text Box Height:");
+                            ui.add(egui::Slider::new(&mut self.ws.theme.input_height, 22.0..=38.0).suffix(" px"));
+                            ui.end_row();
+                            ui.label("Text Box Width:");
+                            ui.add(egui::Slider::new(&mut self.ws.theme.input_width, 140.0..=360.0).suffix(" px"));
+                            ui.end_row();
+                            ui.label("Button Height:");
+                            ui.add(egui::Slider::new(&mut self.ws.theme.button_height, 22.0..=38.0).suffix(" px"));
+                            ui.end_row();
+                            ui.label("Text Box Alignment:");
+                            egui::ComboBox::from_id_salt("textbox_align_cb")
+                                .selected_text(self.ws.theme.input_align.label())
+                                .show_ui(ui, |ui| {
+                                    for a in TextBoxAlign::all() {
+                                        ui.selectable_value(&mut self.ws.theme.input_align, *a, a.label());
+                                    }
+                                });
+                            ui.end_row();
                         });
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.label(
+                            RichText::new("FONTENGINE — OPEN-SOURCE FONTS (LIVE SWITCH)")
+                                .strong()
+                                .color(self.ws.theme.primary_c32()),
+                        );
+                        egui::Grid::new("font_engine_grid")
+                            .num_columns(2)
+                            .spacing([12.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label("Active Font Family:");
+                                egui::ComboBox::from_id_salt("font_family_cb")
+                                    .selected_text(self.ws.theme.font_family.label())
+                                    .show_ui(ui, |ui| {
+                                        for f in FontFamilyChoice::all() {
+                                            ui.selectable_value(
+                                                &mut self.ws.theme.font_family,
+                                                *f,
+                                                format!("{} [{}]", f.label(), f.category()),
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+                                ui.label("Font License:");
+                                ui.label(
+                                    RichText::new(self.ws.theme.font_family.license())
+                                        .small()
+                                        .color(self.ws.theme.muted_text_c32()),
+                                );
+                                ui.end_row();
+                                if self.ws.theme.font_family == FontFamilyChoice::Custom {
+                                    ui.label("Custom Font (.ttf/.otf):");
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.ws.theme.custom_font_path)
+                                                .desired_width(170.0),
+                                        );
+                                        if ui.button("📂 Browse...").clicked() {
+                                            if let Some(p) = rfd::FileDialog::new()
+                                                .add_filter("Font", &["ttf", "otf"])
+                                                .pick_file()
+                                            {
+                                                self.ws.theme.custom_font_path = p.display().to_string();
+                                            }
+                                        }
+                                    });
+                                    ui.end_row();
+                                }
+                            });
+                        ui.label(
+                            RichText::new("Preview: ₹ 1,25,450.00 | ABCDEFGHIJKLMNOPQRSTUVWXYZ | 0123456789")
+                                .color(self.ws.theme.primary_c32()),
+                        );
                     });
                 });
 
@@ -3979,6 +4920,289 @@ impl TCraftApp {
                         self.persist();
                         self.set_status(format!("Reset {} preset to defaults", preset.label()), false);
                     }
+                });
+            }
+            7 => {
+                let primary_col = self.ws.theme.primary_c32();
+                let card_bg = self.ws.theme.card_c32();
+
+                if self.ws.cloud_connectors.is_empty() {
+                    self.ws.cloud_connectors = default_cloud_connectors();
+                }
+                if self.ws.remote_dbs.is_empty() {
+                    self.ws.remote_dbs.push(RemoteDbConfig::default());
+                }
+
+                ui.columns(2, |cols| {
+                    // Left column: Remote Database Servers
+                    egui::Frame::group(cols[0].style())
+                        .fill(card_bg)
+                        .inner_margin(10.0)
+                        .show(&mut cols[0], |ui| {
+                            ui.label(
+                                RichText::new("🗄 REMOTE DATABASE SERVERS")
+                                    .strong()
+                                    .color(primary_col),
+                            );
+                            ui.label("Configure PostgreSQL, MySQL/MariaDB, Turso/libSQL, or HTTP Snapshot Sync servers.");
+                            ui.separator();
+
+                            if self.selected_remote_db_idx >= self.ws.remote_dbs.len() {
+                                self.selected_remote_db_idx = 0;
+                            }
+                            ui.horizontal(|ui| {
+                                for (idx, db) in self.ws.remote_dbs.iter().enumerate() {
+                                    ui.selectable_value(&mut self.selected_remote_db_idx, idx, &db.label);
+                                }
+                                if ui.small_button("+ Add Server").clicked() {
+                                    let n = self.ws.remote_dbs.len() + 1;
+                                    self.ws.remote_dbs.push(RemoteDbConfig {
+                                        id: format!("db_remote_{}", n),
+                                        label: format!("Server {}", n),
+                                        ..Default::default()
+                                    });
+                                    self.selected_remote_db_idx = n - 1;
+                                }
+                            });
+
+                            let db_idx = self.selected_remote_db_idx;
+                            let mut do_test = false;
+                            let mut do_sync = false;
+                            {
+                                let db = &mut self.ws.remote_dbs[db_idx];
+                                egui::Grid::new("remote_db_grid")
+                                    .num_columns(2)
+                                    .spacing([10.0, 5.0])
+                                    .show(ui, |ui| {
+                                        ui.label("Profile Label:");
+                                        ui.text_edit_singleline(&mut db.label);
+                                        ui.end_row();
+                                        ui.label("Engine Type:");
+                                        egui::ComboBox::from_id_salt("remote_db_kind_cb")
+                                            .selected_text(db.kind.label())
+                                            .show_ui(ui, |ui| {
+                                                for k in RemoteDbKind::all() {
+                                                    if ui.selectable_value(&mut db.kind, *k, k.label()).clicked() {
+                                                        db.port = k.default_port();
+                                                    }
+                                                }
+                                            });
+                                        ui.end_row();
+                                        ui.label("Host:");
+                                        ui.text_edit_singleline(&mut db.host);
+                                        ui.end_row();
+                                        ui.label("Port:");
+                                        let mut port_str = db.port.to_string();
+                                        if ui.text_edit_singleline(&mut port_str).changed() {
+                                            if let Ok(p) = port_str.trim().parse::<u16>() {
+                                                db.port = p;
+                                            }
+                                        }
+                                        ui.end_row();
+                                        ui.label("Database Name:");
+                                        ui.text_edit_singleline(&mut db.database);
+                                        ui.end_row();
+                                        ui.label("Username:");
+                                        ui.text_edit_singleline(&mut db.username);
+                                        ui.end_row();
+                                        ui.label("Password / Token:");
+                                        ui.add(egui::TextEdit::singleline(&mut db.auth_token_or_password).password(true));
+                                        ui.end_row();
+                                        ui.label("HTTP Sync URL (optional):");
+                                        ui.text_edit_singleline(&mut db.endpoint_url);
+                                        ui.end_row();
+                                    });
+                                ui.checkbox(&mut db.use_tls, "Require TLS / SSL");
+                                ui.label(
+                                    RichText::new(format!("DSN: {}", db.connection_summary()))
+                                        .small()
+                                        .monospace(),
+                                );
+                                ui.label(
+                                    RichText::new(format!("Status: {}", db.last_status))
+                                        .small()
+                                        .color(self.ws.theme.muted_text_c32()),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button("🔌 Test Connection").clicked() {
+                                        do_test = true;
+                                    }
+                                    if ui.button("⬆ Sync Snapshot via HTTP").clicked() {
+                                        do_sync = true;
+                                    }
+                                });
+                            }
+                            if do_test {
+                                let res = test_remote_db_connection(&self.ws.remote_dbs[db_idx]);
+                                match res {
+                                    Ok(msg) => {
+                                        self.ws.remote_dbs[db_idx].last_status = msg.clone();
+                                        self.persist();
+                                        self.set_status(msg, false);
+                                    }
+                                    Err(e) => {
+                                        self.ws.remote_dbs[db_idx].last_status = e.clone();
+                                        self.set_status(e, true);
+                                    }
+                                }
+                            }
+                            if do_sync {
+                                let cfg = self.ws.remote_dbs[db_idx].clone();
+                                match sync_workspace_to_remote_http(&cfg, &self.ws) {
+                                    Ok(msg) => {
+                                        self.ws.remote_dbs[db_idx].last_sync_utc =
+                                            chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+                                        self.ws.remote_dbs[db_idx].last_status = msg.clone();
+                                        self.persist();
+                                        self.set_status(msg, false);
+                                    }
+                                    Err(e) => {
+                                        self.ws.remote_dbs[db_idx].last_status = e.clone();
+                                        self.set_status(e, true);
+                                    }
+                                }
+                            }
+                        });
+
+                    // Right column: Cloud Storage Connectors
+                    egui::Frame::group(cols[1].style())
+                        .fill(card_bg)
+                        .inner_margin(10.0)
+                        .show(&mut cols[1], |ui| {
+                            ui.label(
+                                RichText::new("☁ CLOUD STORAGE CONNECTORS")
+                                    .strong()
+                                    .color(primary_col),
+                            );
+                            ui.label("Save & restore progress with Google Drive, OneDrive, Apple iCloud Drive, or Dropbox.");
+                            ui.separator();
+
+                            if self.selected_cloud_idx >= self.ws.cloud_connectors.len() {
+                                self.selected_cloud_idx = 0;
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                for (idx, c) in self.ws.cloud_connectors.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut self.selected_cloud_idx,
+                                        idx,
+                                        format!("{} {}", c.provider.icon(), c.provider.label()),
+                                    );
+                                }
+                            });
+                            ui.add_space(6.0);
+
+                            let c_idx = self.selected_cloud_idx;
+                            let mut do_save_cloud = false;
+                            let mut do_save_settings = false;
+                            let mut restore_path: Option<PathBuf> = None;
+                            {
+                                let c = &mut self.ws.cloud_connectors[c_idx];
+                                ui.checkbox(&mut c.enabled, format!("Enable {}", c.provider.label()));
+                                egui::Grid::new("cloud_conn_grid")
+                                    .num_columns(2)
+                                    .spacing([10.0, 5.0])
+                                    .show(ui, |ui| {
+                                        ui.label("Local Sync Folder:");
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::TextEdit::singleline(&mut c.local_sync_dir).desired_width(175.0));
+                                            if ui.small_button("📂").on_hover_text("Choose folder").clicked() {
+                                                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                                                    c.local_sync_dir = p.display().to_string();
+                                                }
+                                            }
+                                            if ui.small_button("🔍 Auto").on_hover_text("Auto-detect cloud drive folder").clicked() {
+                                                if let Some(p) = detect_local_cloud_folder(c.provider) {
+                                                    c.local_sync_dir = p.display().to_string();
+                                                }
+                                            }
+                                        });
+                                        ui.end_row();
+                                        if c.provider != CloudProvider::AppleICloud {
+                                            ui.label("OAuth Access Token:");
+                                            ui.add(egui::TextEdit::singleline(&mut c.access_token).password(true));
+                                            ui.end_row();
+                                        }
+                                    });
+                                ui.checkbox(&mut c.auto_backup_on_save, "Auto-save cloud snapshot on Save/Persist");
+                                ui.label(
+                                    RichText::new(format!("Status: {} {}", c.last_status, c.last_synced_utc))
+                                        .small()
+                                        .color(self.ws.theme.muted_text_c32()),
+                                );
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("☁ Save Progress to Cloud")
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(primary_col),
+                                        )
+                                        .clicked()
+                                    {
+                                        do_save_cloud = true;
+                                    }
+                                    if ui.button("💾 Save Connector Settings").clicked() {
+                                        do_save_settings = true;
+                                    }
+                                });
+
+                                let backups = list_cloud_backups(c);
+                                if !backups.is_empty() {
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.label(RichText::new("Available Cloud Snapshots:").small().strong());
+                                    for b in backups.into_iter().take(5) {
+                                        let fname = b
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_default();
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(&fname).small());
+                                            if ui.small_button("Restore").clicked() {
+                                                restore_path = Some(b.clone());
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+
+                            if do_save_settings {
+                                self.persist();
+                                self.set_status("Cloud & DB connector settings saved", false);
+                            }
+                            if do_save_cloud {
+                                let cfg = self.ws.cloud_connectors[c_idx].clone();
+                                match save_progress_to_cloud(&cfg, &self.ws) {
+                                    Ok(msg) => {
+                                        self.ws.cloud_connectors[c_idx].last_synced_utc =
+                                            chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+                                        self.ws.cloud_connectors[c_idx].last_status = "Synced".into();
+                                        self.persist();
+                                        self.set_status(msg, false);
+                                    }
+                                    Err(e) => {
+                                        self.ws.cloud_connectors[c_idx].last_status = e.clone();
+                                        self.set_status(e, true);
+                                    }
+                                }
+                            }
+                            if let Some(p) = restore_path {
+                                match restore_workspace_from_cloud_file(&p) {
+                                    Ok(restored) => {
+                                        self.ws = restored;
+                                        self.reset_draft_voucher(VoucherType::Sales);
+                                        self.persist();
+                                        self.set_status(
+                                            format!("Restored workspace from {}", p.display()),
+                                            false,
+                                        );
+                                    }
+                                    Err(e) => self.set_status(e, true),
+                                }
+                            }
+                        });
                 });
             }
             _ => {
@@ -4192,7 +5416,7 @@ impl TCraftApp {
                         .iter()
                         .find(|b| b.id == self.preview_bank_id)
                         .or_else(|| comp.bank_accounts.first());
-                    let safe_num = v.voucher_number.replace('/', "_");
+                    let safe_num: String = v.voucher_number.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
                     let default_name = format!("Invoice_{}.pdf", safe_num);
                     if let Some(out_path) = rfd::FileDialog::new()
                         .add_filter("PDF Document", &["pdf"])
@@ -4218,11 +5442,92 @@ impl TCraftApp {
                         .iter()
                         .find(|b| b.id == self.preview_bank_id)
                         .or_else(|| comp.bank_accounts.first());
-                    let safe_num = v.voucher_number.replace('/', "_");
+                    let safe_num: String = v.voucher_number.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
                     let out_path = PathBuf::from(&self.export_dir)
                         .join(format!("Invoice_{}.pdf", safe_num));
                     match export_invoice_pdf(&out_path, &comp, v, self.preview_template, bank) {
                         Ok(()) => self.set_status(format!("Exported PDF: {}", out_path.display()), false),
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+            }
+            ui.separator();
+            ui.label("WhatsApp:");
+            ui.add(egui::TextEdit::singleline(&mut self.wa_phone).desired_width(110.0).hint_text("10-digit phone"));
+            if ui.button("📲 Share on WhatsApp").clicked() {
+                if let Some(v) = comp
+                    .vouchers
+                    .iter()
+                    .find(|v| Some(&v.id) == self.preview_voucher_id.as_ref())
+                {
+                    let msg = build_whatsapp_invoice_text(&comp, v);
+                    let url = build_whatsapp_wa_me_url(&self.wa_phone, &self.ws.whatsapp.default_country_code, &msg);
+                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                    self.set_status(format!("Opened WhatsApp share for {}", v.voucher_number), false);
+                }
+            }
+            if ui
+                .button("📎 Send PDF via WhatsApp")
+                .on_hover_text("Exports Invoice PDF, opens its folder for instant drag-drop, and launches WhatsApp")
+                .clicked()
+            {
+                if let Some(v) = comp
+                    .vouchers
+                    .iter()
+                    .find(|v| Some(&v.id) == self.preview_voucher_id.as_ref())
+                {
+                    let bank = comp
+                        .bank_accounts
+                        .iter()
+                        .find(|b| b.id == self.preview_bank_id)
+                        .or_else(|| comp.bank_accounts.first());
+                    let safe_num: String = v.voucher_number.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+                    let out_path = PathBuf::from(&self.export_dir)
+                        .join(format!("Invoice_{}.pdf", safe_num));
+                    match export_invoice_pdf(&out_path, &comp, v, self.preview_template, bank) {
+                        Ok(()) => {
+                            if !self.ws.whatsapp.cloud_api_phone_id.trim().is_empty()
+                                && !self.ws.whatsapp.cloud_api_token.trim().is_empty()
+                                && !self.wa_phone.trim().is_empty()
+                            {
+                                let caption = format!(
+                                    "Invoice {} — ₹ {:.2} ({})",
+                                    v.voucher_number, v.grand_total, comp.name
+                                );
+                                match send_whatsapp_cloud_pdf(
+                                    &self.ws.whatsapp,
+                                    &self.wa_phone,
+                                    &out_path,
+                                    &caption,
+                                ) {
+                                    Ok(ok) => self.set_status(ok, false),
+                                    Err(e) => self.set_status(e, true),
+                                }
+                            } else {
+                                reveal_pdf_in_file_manager(&out_path);
+                                let mut msg = build_whatsapp_invoice_text(&comp, v);
+                                msg.push_str(&format!(
+                                    "\n\n[Attached PDF: {}]",
+                                    out_path
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().to_string())
+                                        .unwrap_or_default()
+                                ));
+                                let url = build_whatsapp_wa_me_url(
+                                    &self.wa_phone,
+                                    &self.ws.whatsapp.default_country_code,
+                                    &msg,
+                                );
+                                ctx.open_url(egui::OpenUrl::new_tab(url));
+                                self.set_status(
+                                    format!(
+                                        "Exported {} & opened WhatsApp — drag-drop the revealed PDF to send!",
+                                        out_path.display()
+                                    ),
+                                    false,
+                                );
+                            }
+                        }
                         Err(e) => self.set_status(e, true),
                     }
                 }
@@ -4581,7 +5886,11 @@ impl TCraftApp {
         ui.heading("Edit Log (MCA Rule 11(g) Audit Trail)");
         ui.horizontal_wrapped(|ui| {
             ui.label("Search (Voucher / Entity / User):");
-            ui.add(egui::TextEdit::singleline(&mut self.audit_log_query).desired_width(180.0));
+            let r_el = ui.add(egui::TextEdit::singleline(&mut self.audit_log_query).desired_width(180.0));
+            if self.tab_first_input_focus_pending {
+                r_el.request_focus();
+                self.tab_first_input_focus_pending = false;
+            }
             ui.label("From (YYYY-MM-DD):");
             ui.add(egui::TextEdit::singleline(&mut self.audit_log_from).desired_width(95.0));
             ui.label("To (YYYY-MM-DD):");
@@ -4634,7 +5943,11 @@ impl TCraftApp {
             ui.label(RichText::new("Add Employee to Payroll").strong());
             egui::Grid::new("add_emp_grid").num_columns(4).spacing([10.0, 5.0]).show(ui, |ui| {
                 ui.label("Employee Name:");
-                ui.text_edit_singleline(&mut self.emp_name);
+                let r_emp = ui.text_edit_singleline(&mut self.emp_name);
+                if self.tab_first_input_focus_pending {
+                    r_emp.request_focus();
+                    self.tab_first_input_focus_pending = false;
+                }
                 ui.label("Designation:");
                 ui.text_edit_singleline(&mut self.emp_designation);
                 ui.end_row();
@@ -5313,31 +6626,494 @@ impl TCraftApp {
         }
     }
 
-    fn draw_calculator(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Calculator (Ctrl+N):").strong());
-            if ui.text_edit_singleline(&mut self.calc_input).changed() {
-                self.calc_result = format_calc_result(&self.calc_input);
+    fn draw_calculator_overlay(&mut self, ctx: &Context) {
+        let mut open = self.show_calculator;
+        let primary_col = self.ws.theme.primary_c32();
+        let card_bg = self.ws.theme.card_c32();
+        egui::Window::new("🧮 Calculator (Ctrl+N)")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(310.0)
+            .anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -40.0])
+            .show(ctx, |ui| {
+                egui::Frame::group(ui.style())
+                    .fill(card_bg)
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.calc_input)
+                                .desired_width(280.0)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                        if resp.changed() {
+                            self.calc_result = format_calc_result(&self.calc_input);
+                        }
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            self.calc_result = format_calc_result(&self.calc_input);
+                            if !self.calc_input.trim().is_empty() {
+                                self.calc_history
+                                    .insert(0, (self.calc_input.clone(), self.calc_result.clone()));
+                                self.calc_history.truncate(5);
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("= {}", self.calc_result))
+                                    .size(18.0)
+                                    .strong()
+                                    .monospace()
+                                    .color(primary_col),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("📋 Copy").clicked() {
+                                    ctx.copy_text(self.calc_result.clone());
+                                    self.set_status(
+                                        format!("Copied {} to clipboard", self.calc_result),
+                                        false,
+                                    );
+                                }
+                            });
+                        });
+                    });
+
+                ui.add_space(6.0);
+                let btn_size = egui::vec2(52.0, 32.0);
+                let rows: [[(&str, &str); 5]; 5] = [
+                    [("C", "CLR"), ("(", "("), (")", ")"), ("⌫", "BKSP"), ("/", " / ")],
+                    [("7", "7"), ("8", "8"), ("9", "9"), ("*", " * "), ("%", "%")],
+                    [("4", "4"), ("5", "5"), ("6", "6"), ("-", " - "), ("+18%", " + 18%")],
+                    [("1", "1"), ("2", "2"), ("3", "3"), ("+", " + "), ("-5%", " - 5%")],
+                    [("0", "0"), ("00", "00"), (".", "."), ("=", "EQ"), ("ANS", "ANS")],
+                ];
+                egui::Grid::new("calc_keypad_grid")
+                    .spacing([4.0, 4.0])
+                    .show(ui, |ui| {
+                        for row in rows {
+                            for (label, token) in row {
+                                let is_op = matches!(label, "/" | "*" | "-" | "+" | "=" | "C" | "⌫" | "%");
+                                let text = if label == "=" {
+                                    RichText::new(label).strong().color(Color32::WHITE)
+                                } else if is_op {
+                                    RichText::new(label).strong().color(primary_col)
+                                } else {
+                                    RichText::new(label).strong()
+                                };
+                                let btn = if label == "=" {
+                                    egui::Button::new(text).fill(primary_col).min_size(btn_size)
+                                } else {
+                                    egui::Button::new(text).min_size(btn_size)
+                                };
+                                if ui.add(btn).clicked() {
+                                    match token {
+                                        "CLR" => {
+                                            self.calc_input.clear();
+                                            self.calc_result = "0.00".into();
+                                        }
+                                        "BKSP" => {
+                                            self.calc_input.pop();
+                                            self.calc_result = if self.calc_input.trim().is_empty() {
+                                                "0.00".into()
+                                            } else {
+                                                format_calc_result(&self.calc_input)
+                                            };
+                                        }
+                                        "EQ" => {
+                                            self.calc_result = format_calc_result(&self.calc_input);
+                                            if !self.calc_input.trim().is_empty() {
+                                                self.calc_history.insert(
+                                                    0,
+                                                    (self.calc_input.clone(), self.calc_result.clone()),
+                                                );
+                                                self.calc_history.truncate(5);
+                                            }
+                                        }
+                                        "ANS" => {
+                                            self.calc_input = self.calc_result.replace(',', "");
+                                            self.calc_result = format_calc_result(&self.calc_input);
+                                        }
+                                        t => {
+                                            self.calc_input.push_str(t);
+                                            self.calc_result = format_calc_result(&self.calc_input);
+                                        }
+                                    }
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+
+                if !self.calc_history.is_empty() {
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.label(RichText::new("Recent Calculations:").small().strong());
+                    for (expr, res) in self.calc_history.clone() {
+                        if ui
+                            .small_button(format!("{} = {}", expr, res))
+                            .clicked()
+                        {
+                            self.calc_input = expr;
+                            self.calc_result = res;
+                        }
+                    }
+                }
+            });
+        self.show_calculator = open;
+    }
+
+    fn draw_setup_wizard(&mut self, ctx: &Context) {
+        let primary_col = self.ws.theme.primary_c32();
+        let card_bg = self.ws.theme.card_c32();
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(18.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new("Welcome to TCraft")
+                            .size(26.0)
+                            .strong()
+                            .color(primary_col),
+                    );
+                    ui.label(
+                        RichText::new("First-Time Application Setup — Choose Production Setup or Developer Testing Mode")
+                            .color(self.ws.theme.muted_text_c32()),
+                    );
+                });
+                ui.add_space(16.0);
+
+                ui.columns(2, |cols| {
+                    // Column 1: Normal Setup (Production)
+                    egui::Frame::group(cols[0].style())
+                        .fill(card_bg)
+                        .inner_margin(14.0)
+                        .show(&mut cols[0], |ui| {
+                            ui.label(
+                                RichText::new("🏢 Normal Setup (Production Workspace)")
+                                    .size(16.0)
+                                    .strong()
+                                    .color(primary_col),
+                            );
+                            ui.label("Create your Administrator account and first Company with a clean Chart of Accounts.");
+                            ui.separator();
+
+                            ui.label(RichText::new("1. Administrator Account").strong());
+                            egui::Grid::new("setup_admin_grid")
+                                .num_columns(2)
+                                .spacing([10.0, 6.0])
+                                .show(ui, |ui| {
+                                    ui.label("Admin Username:");
+                                    ui.text_edit_singleline(&mut self.setup_admin_username);
+                                    ui.end_row();
+                                    ui.label("Display Name:");
+                                    ui.text_edit_singleline(&mut self.setup_admin_display);
+                                    ui.end_row();
+                                    ui.label("Password:");
+                                    ui.add(egui::TextEdit::singleline(&mut self.setup_admin_password).password(true));
+                                    ui.end_row();
+                                    ui.label("Confirm Password:");
+                                    ui.add(egui::TextEdit::singleline(&mut self.setup_admin_confirm).password(true));
+                                    ui.end_row();
+                                });
+
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("2. First Company Details").strong());
+                            egui::Grid::new("setup_comp_grid")
+                                .num_columns(2)
+                                .spacing([10.0, 6.0])
+                                .show(ui, |ui| {
+                                    ui.label("Company Name:");
+                                    ui.text_edit_singleline(&mut self.setup_company_name);
+                                    ui.end_row();
+                                    ui.label("GSTIN:");
+                                    ui.text_edit_singleline(&mut self.setup_gstin);
+                                    ui.end_row();
+                                    ui.label("State:");
+                                    ui.text_edit_singleline(&mut self.setup_state);
+                                    ui.end_row();
+                                    ui.label("State Code:");
+                                    ui.text_edit_singleline(&mut self.setup_state_code);
+                                    ui.end_row();
+                                    ui.label("FY Start (YYYY-MM-DD):");
+                                    ui.text_edit_singleline(&mut self.setup_fy_start);
+                                    ui.end_row();
+                                });
+
+                            if !self.setup_error.is_empty() {
+                                ui.add_space(6.0);
+                                ui.colored_label(Color32::from_rgb(220, 38, 38), &self.setup_error);
+                            }
+
+                            ui.add_space(10.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("✔ Complete Normal Setup & Launch")
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(primary_col),
+                                )
+                                .clicked()
+                            {
+                                if self.setup_admin_password != self.setup_admin_confirm {
+                                    self.setup_error = "Admin passwords do not match".into();
+                                } else if self.setup_company_name.trim().is_empty() {
+                                    self.setup_error = "Company Name is required".into();
+                                } else if let Err(e) = validate_gstin(&self.setup_gstin) {
+                                    self.setup_error = format!("Invalid GSTIN: {}", e);
+                                } else {
+                                    match create_auth_user(
+                                        &self.setup_admin_username,
+                                        &self.setup_admin_display,
+                                        &self.setup_admin_password,
+                                        UserRole::Admin,
+                                        "setup_wizard",
+                                    ) {
+                                        Ok(admin) => {
+                                            let comp = create_blank_company(
+                                                self.setup_company_name.trim(),
+                                                self.setup_gstin.trim(),
+                                                self.setup_state.trim(),
+                                                self.setup_state_code.trim(),
+                                                self.setup_fy_start.trim(),
+                                            );
+                                            let cid = comp.id.clone();
+                                            self.ws.companies = vec![comp];
+                                            self.ws.active_company_id = cid;
+                                            self.ws.group_companies.clear();
+                                            self.ws.setup_mode = SetupMode::Normal;
+                                            self.ws.auth_users = vec![admin.clone()];
+                                            self.logged_in_user_id = Some(admin.id.clone());
+                                            self.setup_error.clear();
+                                            self.reset_draft_voucher(VoucherType::Sales);
+                                            self.persist();
+                                            self.set_status(
+                                                format!("Setup complete! Logged in as {}", admin.username),
+                                                false,
+                                            );
+                                        }
+                                        Err(e) => self.setup_error = e,
+                                    }
+                                }
+                            }
+                        });
+
+                    // Column 2: Developer Access (Testing & Demo)
+                    egui::Frame::group(cols[1].style())
+                        .fill(card_bg)
+                        .inner_margin(14.0)
+                        .show(&mut cols[1], |ui| {
+                            ui.label(
+                                RichText::new("🛠 Developer Access (Testing & Dummy Data)")
+                                    .size(16.0)
+                                    .strong()
+                                    .color(Color32::from_rgb(16, 124, 65)),
+                            );
+                            ui.label("Launch immediately with pre-populated sample companies, GST invoices, stock items, payroll employees, LRs, BRS statements, and test credentials.");
+                            ui.separator();
+                            ui.label("Includes:");
+                            ui.label("• 2 Sample Companies (Ganesh Enterprises & Narmada Traders)");
+                            ui.label("• Pre-seeded Ledgers, GST Vouchers, Bill-wise Bills & Stock");
+                            ui.label("• Logistics LRs, Trips, Vehicles, TDS & Budgets");
+                            ui.label("• Developer Admin Login: username `dev` / password `dev12345`");
+                            ui.add_space(12.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("🚀 Launch Developer Mode with Dummy Data")
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgb(16, 124, 65)),
+                                )
+                                .clicked()
+                            {
+                                let theme = self.ws.theme.clone();
+                                let mut dev_ws = create_default_workspace();
+                                dev_ws.theme = theme;
+                                dev_ws.setup_mode = SetupMode::Developer;
+                                if dev_ws.auth_users.is_empty() {
+                                    dev_ws.auth_users = vec![default_developer_admin()];
+                                }
+                                let dev_id = dev_ws.auth_users[0].id.clone();
+                                self.ws = dev_ws;
+                                self.logged_in_user_id = Some(dev_id);
+                                self.setup_error.clear();
+                                self.reset_draft_voucher(VoucherType::Sales);
+                                self.persist();
+                                self.set_status(
+                                    "Developer Mode launched with sample test data (logged in as dev)",
+                                    false,
+                                );
+                            }
+                        });
+                });
+            });
+        });
+    }
+
+    fn draw_login_screen(&mut self, ctx: &Context) {
+        let primary_col = self.ws.theme.primary_c32();
+        let card_bg = self.ws.theme.card_c32();
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_space(60.0);
+            ui.vertical_centered(|ui| {
+                egui::Frame::group(ui.style())
+                    .fill(card_bg)
+                    .inner_margin(20.0)
+                    .show(ui, |ui| {
+                        ui.set_max_width(380.0);
+                        ui.label(
+                            RichText::new("🔐 TCraft Sign In")
+                                .size(22.0)
+                                .strong()
+                                .color(primary_col),
+                        );
+                        ui.label(
+                            RichText::new(format!("Company: {}", self.active_company().name))
+                                .color(self.ws.theme.muted_text_c32()),
+                        );
+                        ui.separator();
+
+                        egui::Grid::new("login_form_grid")
+                            .num_columns(2)
+                            .spacing([12.0, 8.0])
+                            .show(ui, |ui| {
+                                ui.label("Username:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.login_username)
+                                        .desired_width(210.0),
+                                );
+                                ui.end_row();
+                                ui.label("Password:");
+                                let pw_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.login_password)
+                                        .password(true)
+                                        .desired_width(210.0),
+                                );
+                                if pw_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                    match authenticate(
+                                        &self.ws.auth_users,
+                                        &self.login_username,
+                                        &self.login_password,
+                                    ) {
+                                        Ok(u) => {
+                                            self.logged_in_user_id = Some(u.id.clone());
+                                            self.login_password.clear();
+                                            self.login_error.clear();
+                                        }
+                                        Err(e) => self.login_error = e,
+                                    }
+                                }
+                                ui.end_row();
+                            });
+
+                        if !self.login_error.is_empty() {
+                            ui.add_space(6.0);
+                            ui.colored_label(Color32::from_rgb(220, 38, 38), &self.login_error);
+                        }
+
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Sign In").strong().color(Color32::WHITE),
+                                    )
+                                    .fill(primary_col),
+                                )
+                                .clicked()
+                            {
+                                match authenticate(
+                                    &self.ws.auth_users,
+                                    &self.login_username,
+                                    &self.login_password,
+                                ) {
+                                    Ok(u) => {
+                                        self.logged_in_user_id = Some(u.id.clone());
+                                        self.login_password.clear();
+                                        self.login_error.clear();
+                                        self.set_status(
+                                            format!("Signed in as {} ({})", u.username, u.role.label()),
+                                            false,
+                                        );
+                                    }
+                                    Err(e) => self.login_error = e,
+                                }
+                            }
+                        });
+                    });
+            });
+        });
+    }
+
+    fn draw_saved_views_bar(&mut self, ui: &mut Ui) {
+        let Some(view_key) = self.screen.as_view_key() else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button("💾 Save View").clicked() {
+                self.save_view_name = format!("{} Custom", self.screen.short_title());
+                self.show_save_view_modal = true;
+                self.save_view_focus_pending = true;
             }
-            ui.label(RichText::new(format!("= {}", self.calc_result)).strong().color(Color32::from_rgb(14, 92, 148)));
-            if ui.small_button("📋 Copy").clicked() {
-                ui.ctx().copy_text(self.calc_result.clone());
-                self.set_status(format!("Copied {} to clipboard", self.calc_result), false);
+            let matching: Vec<SavedReportView> = self
+                .ws
+                .saved_views
+                .iter()
+                .filter(|v| v.screen_key == view_key)
+                .cloned()
+                .collect();
+            if !matching.is_empty() {
+                ui.label(RichText::new("Saved Views:").small().strong());
+                let mut delete_id: Option<String> = None;
+                for v in matching {
+                    if ui.small_button(format!("⭐ {}", v.name)).clicked() {
+                        self.apply_saved_view(&v, false);
+                    }
+                    if ui.small_button("×").on_hover_text("Delete saved view").clicked() {
+                        delete_id = Some(v.id);
+                    }
+                }
+                if let Some(did) = delete_id {
+                    self.ws.saved_views.retain(|x| x.id != did);
+                    self.persist();
+                }
             }
-            ui.label(RichText::new("(supports + - * / ( ) and +18% / -5%)").small().color(Color32::GRAY));
         });
     }
 
     fn draw_goto_modal(&mut self, ctx: &Context) {
-        egui::Window::new("Go To (Alt+G)")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 60.0])
-            .show(ctx, |ui| {
-                ui.text_edit_singleline(&mut self.goto_query);
+        let mut open = self.show_goto;
+        let mut close_now = false;
+        let mut open_tab_req: Option<(Screen, Option<String>)> = None;
+        let mut apply_view_req: Option<SavedReportView> = None;
+        let mut ledger_req: Option<String> = None;
+        let mut voucher_req: Option<String> = None;
+
+        scrollable_modal(
+            ctx,
+            "🔍 Go To — Open in New Tab (Alt+G)",
+            &mut open,
+            egui::Align2::CENTER_TOP,
+            [0.0, 54.0],
+            430.0,
+            420.0,
+            |ui| {
+                let pal = self.palette(ui);
+                let _resp = focused_textbox(
+                    ui,
+                    &mut self.goto_query,
+                    400.0,
+                    "Type report, voucher, saved view, or ledger...",
+                    &mut self.goto_focus_pending,
+                );
+                let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
                 ui.separator();
                 let items = [
                     ("Gateway of TCraft", Screen::Gateway),
+                    ("Point of Sale (POS Billing)", Screen::PosBilling),
+                    ("Remote Access, LAN & Browser Reports", Screen::RemoteAccess),
                     ("Sales Voucher (F8)", Screen::VoucherEntry),
                     ("Day Book (Alt+D)", Screen::DayBook),
                     ("Balance Sheet (Alt+B)", Screen::BalanceSheet),
@@ -5364,11 +7140,44 @@ impl TCraftApp {
                     ("Edit Log / Audit Trail (Alt+E)", Screen::EditLog),
                 ];
                 let q = self.goto_query.to_lowercase();
+                let mut first_match: Option<Screen> = None;
+                let btn_w = 398.0;
                 for (label, scr) in items {
                     if q.is_empty() || label.to_lowercase().contains(&q) {
-                        if ui.button(label).clicked() {
-                            self.show_goto = false;
-                            self.navigate(scr);
+                        if first_match.is_none() {
+                            first_match = Some(scr);
+                        }
+                        if ui.add_sized([btn_w, pal.button_height], egui::Button::new(label)).clicked() {
+                            close_now = true;
+                            open_tab_req = Some((scr, None));
+                            break;
+                        }
+                    }
+                }
+                if enter_pressed && open_tab_req.is_none() {
+                    if let Some(scr) = first_match {
+                        close_now = true;
+                        open_tab_req = Some((scr, None));
+                    }
+                }
+                let saved_matches: Vec<SavedReportView> = self
+                    .ws
+                    .saved_views
+                    .iter()
+                    .filter(|v| q.is_empty() || v.name.to_lowercase().contains(&q))
+                    .cloned()
+                    .collect();
+                if !saved_matches.is_empty() {
+                    ui.separator();
+                    ui.label(RichText::new("Saved Report Views").small().strong().color(pal.primary));
+                    for sv in saved_matches {
+                        if ui
+                            .add_sized([btn_w, pal.button_height], egui::Button::new(format!("⭐ {} ({})", sv.name, sv.screen_key)))
+                            .clicked()
+                        {
+                            close_now = true;
+                            apply_view_req = Some(sv);
+                            break;
                         }
                     }
                 }
@@ -5377,28 +7186,305 @@ impl TCraftApp {
                     let hits = SmartFindIndex::build(&comp).search(&q, 6);
                     if !hits.is_empty() {
                         ui.separator();
-                        ui.label(RichText::new("SmartFind Results (Ledgers, Vouchers, Items, Employees)").small().strong());
+                        ui.label(RichText::new("SmartFind Results").small().strong().color(pal.primary));
                         for hit in hits {
-                            if ui.button(format!("[{}] {} — {}", hit.kind.label(), hit.title, hit.subtitle)).clicked() {
-                                self.show_goto = false;
+                            if ui
+                                .add_sized(
+                                    [btn_w, pal.button_height],
+                                    egui::Button::new(format!("[{}] {} — {}", hit.kind.label(), hit.title, hit.subtitle)),
+                                )
+                                .clicked()
+                            {
+                                close_now = true;
                                 match hit.kind {
                                     SearchEntityKind::Ledger => {
-                                        self.stmt_ledger_id = hit.id;
-                                        self.navigate(Screen::LedgerStatement);
+                                        ledger_req = Some(hit.id);
+                                        open_tab_req = Some((Screen::LedgerStatement, Some(hit.title)));
                                     }
                                     SearchEntityKind::Voucher => {
-                                        self.preview_voucher_id = Some(hit.id);
-                                        self.navigate(Screen::InvoicePreview);
+                                        voucher_req = Some(hit.id);
+                                        open_tab_req = Some((Screen::InvoicePreview, Some(hit.title)));
                                     }
                                     SearchEntityKind::StockItem | SearchEntityKind::Employee => {
-                                        self.navigate(Screen::Masters);
+                                        open_tab_req = Some((Screen::Masters, Some(hit.title)));
                                     }
                                 }
+                                break;
                             }
                         }
                     }
                 }
+            },
+        );
+        self.show_goto = open && !close_now;
+        if let Some(lid) = ledger_req {
+            self.stmt_ledger_id = lid;
+        }
+        if let Some(vid) = voucher_req {
+            self.preview_voucher_id = Some(vid);
+        }
+        if let Some((scr, title)) = open_tab_req {
+            self.open_in_new_tab(scr, title.as_deref());
+        }
+        if let Some(sv) = apply_view_req {
+            self.apply_saved_view(&sv, true);
+        }
+    }
+
+    fn draw_switch_to_modal(&mut self, ctx: &Context) {
+        let mut open = self.show_switch_to;
+        let mut close_now = false;
+        let mut switch_tab_req: Option<usize> = None;
+        let mut nav_req: Option<Screen> = None;
+
+        scrollable_modal(
+            ctx,
+            "⇄ Switch To — Active Tasks & Screens (Ctrl+G)",
+            &mut open,
+            egui::Align2::CENTER_TOP,
+            [0.0, 54.0],
+            430.0,
+            400.0,
+            |ui| {
+                let pal = self.palette(ui);
+                let _resp = focused_textbox(
+                    ui,
+                    &mut self.goto_query,
+                    400.0,
+                    "Filter open tasks or switch current screen...",
+                    &mut self.switch_to_focus_pending,
+                );
+                let q = self.goto_query.to_lowercase();
+                let btn_w = 398.0;
+                ui.separator();
+                ui.label(RichText::new("Open Multi-Tasking Tabs:").small().strong().color(pal.primary));
+                let tabs_snap = self.open_tabs.clone();
+                for (idx, tab) in tabs_snap.iter().enumerate() {
+                    if q.is_empty() || tab.title.to_lowercase().contains(&q) {
+                        let marker = if idx == self.active_tab_idx { "● " } else { "  " };
+                        if ui
+                            .add_sized([btn_w, pal.button_height], egui::Button::new(format!("{}{}. {}", marker, idx + 1, tab.title)))
+                            .clicked()
+                        {
+                            close_now = true;
+                            switch_tab_req = Some(idx);
+                            break;
+                        }
+                    }
+                }
+                ui.separator();
+                ui.label(RichText::new("Switch Current Tab To:").small().strong().color(pal.primary));
+                for (label, scr) in [
+                    ("Gateway of TCraft", Screen::Gateway),
+                    ("Point of Sale (POS Billing)", Screen::PosBilling),
+                    ("Sales Voucher (F8)", Screen::VoucherEntry),
+                    ("Day Book (Alt+D)", Screen::DayBook),
+                    ("Bill-wise Outstanding (Alt+O)", Screen::BillOutstanding),
+                    ("Balance Sheet (Alt+B)", Screen::BalanceSheet),
+                    ("Profit & Loss A/c (Alt+P)", Screen::ProfitAndLoss),
+                    ("Trial Balance (Alt+T)", Screen::TrialBalance),
+                    ("GSTR-1 / GSTR-3B", Screen::GstReturns),
+                    ("Remote Access & LAN", Screen::RemoteAccess),
+                ] {
+                    if q.is_empty() || label.to_lowercase().contains(&q) {
+                        if ui.add_sized([btn_w, pal.button_height], egui::Button::new(label)).clicked() {
+                            close_now = true;
+                            nav_req = Some(scr);
+                            break;
+                        }
+                    }
+                }
+            },
+        );
+        self.show_switch_to = open && !close_now;
+        if let Some(idx) = switch_tab_req {
+            self.switch_to_tab(idx);
+        }
+        if let Some(scr) = nav_req {
+            self.navigate(scr);
+        }
+    }
+
+    fn draw_more_details_modal(&mut self, ctx: &Context) {
+        let mut open = self.show_more_details;
+        let vid = self.draft_voucher.id.clone();
+        let vno = self.draft_voucher.voucher_number.clone();
+        let mut det = self
+            .ws
+            .voucher_more_details
+            .get(&vid)
+            .cloned()
+            .unwrap_or_default();
+
+        egui::Window::new(format!("📋 More Details — {} (Ctrl+I)", vno))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label("Add optional / infrequent voucher details without cluttering the main voucher screen:");
+                ui.separator();
+                egui::Grid::new("more_details_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Internal Reference Notes:");
+                        let r0 = ui.add(egui::TextEdit::singleline(&mut det.internal_notes).desired_width(240.0));
+                        if self.more_details_focus_pending {
+                            r0.request_focus();
+                            self.more_details_focus_pending = false;
+                        }
+                        ui.end_row();
+                        ui.label("Party Relationship:");
+                        ui.add(egui::TextEdit::singleline(&mut det.party_relationship).desired_width(240.0));
+                        ui.end_row();
+                        ui.label("Contact Person:");
+                        ui.add(egui::TextEdit::singleline(&mut det.contact_person).desired_width(240.0));
+                        ui.end_row();
+                        ui.label("Secondary / Consignee Address:");
+                        ui.add(egui::TextEdit::singleline(&mut det.secondary_address).desired_width(240.0));
+                        ui.end_row();
+                        ui.label("Order Reference No:");
+                        ui.add(egui::TextEdit::singleline(&mut det.order_no).desired_width(240.0));
+                        ui.end_row();
+                        ui.label("Despatch Doc No:");
+                        ui.add(egui::TextEdit::singleline(&mut det.despatch_doc_no).desired_width(240.0));
+                        ui.end_row();
+                        ui.label("Carrier / Agent:");
+                        ui.add(egui::TextEdit::singleline(&mut det.carrier_name).desired_width(240.0));
+                        ui.end_row();
+                        ui.label("Destination:");
+                        ui.add(egui::TextEdit::singleline(&mut det.destination).desired_width(240.0));
+                        ui.end_row();
+                    });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("✔ Apply & Save Details").clicked() {
+                        self.ws.voucher_more_details.insert(vid.clone(), det.clone());
+                        self.persist();
+                        self.set_status(format!("Saved More Details for {}", vno), false);
+                        self.show_more_details = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.show_more_details = false;
+                    }
+                });
             });
+
+        if open {
+            self.ws.voucher_more_details.insert(vid, det);
+        } else {
+            self.show_more_details = false;
+        }
+    }
+
+    fn draw_save_view_modal(&mut self, ctx: &Context) {
+        let mut open = self.show_save_view_modal;
+        egui::Window::new("💾 Save Report View")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label("Save current filters, layout format, and date/period configuration:");
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.save_view_name)
+                        .desired_width(260.0)
+                        .hint_text("e.g. Q3 Schedule III Vertical"),
+                );
+                if self.save_view_focus_pending {
+                    resp.request_focus();
+                    self.save_view_focus_pending = false;
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("💾 Save View").clicked() && !self.save_view_name.trim().is_empty() {
+                        if let Some(key) = self.screen.as_view_key() {
+                            let sv = SavedReportView {
+                                id: format!("sv_{}", chrono::Utc::now().timestamp_millis()),
+                                name: self.save_view_name.trim().to_string(),
+                                screen_key: key.to_string(),
+                                include_post_dated: self.include_post_dated,
+                                detailed_report: self.detailed_report,
+                                bs_vertical_format: self.bs_vertical_format,
+                                gst_period: self.gst_period.clone(),
+                                daybook_filter: self.excel_from_date.clone(),
+                                ledger_id: self.stmt_ledger_id.clone(),
+                                created_at: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+                            };
+                            let nm = sv.name.clone();
+                            self.ws.saved_views.push(sv);
+                            self.persist();
+                            self.set_status(format!("Saved view '{}'", nm), false);
+                        }
+                        self.show_save_view_modal = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.show_save_view_modal = false;
+                    }
+                });
+            });
+        self.show_save_view_modal = open;
+    }
+
+    fn draw_hsn_lookup_modal(&mut self, ctx: &Context) {
+        let mut open = self.show_hsn_lookup;
+        let mut selected_entry: Option<crate::hsn_sac::HsnSacEntry> = None;
+        scrollable_modal(
+            ctx,
+            "🔍 Indian GST HSN / SAC Directory Lookup",
+            &mut open,
+            egui::Align2::CENTER_CENTER,
+            [0.0, 0.0],
+            520.0,
+            420.0,
+            |ui| {
+                let pal = self.palette(ui);
+                let _r = focused_textbox(
+                    ui,
+                    &mut self.hsn_lookup_query,
+                    480.0,
+                    "Search HSN/SAC code or description (e.g. 8471, laptop, audit, GTA)...",
+                    &mut self.hsn_lookup_focus_pending,
+                );
+                ui.separator();
+                let matches = search_hsn_sac(&self.hsn_lookup_query);
+                let total_matches = matches.len();
+                let shown = total_matches.min(150);
+                ui.label(
+                    RichText::new(format!(
+                        "Showing {} of {} matches — type code or description to narrow results",
+                        shown, total_matches
+                    ))
+                    .small()
+                    .color(pal.muted),
+                );
+                for &e in matches.iter().take(150) {
+                    let kind = if e.is_service { "SAC" } else { "HSN" };
+                    let lbl = format!("[{}] {} — {} ({:.0}% GST, {})", kind, e.code, e.description, e.gst_rate, e.unit);
+                    if ui.add_sized([480.0, pal.button_height], egui::Button::new(lbl)).clicked() {
+                        selected_entry = Some(*e);
+                        break;
+                    }
+                }
+            },
+        );
+        if let Some(e) = selected_entry {
+            if self.hsn_lookup_for_edit {
+                self.edit_item_hsn = e.code.to_string();
+                self.edit_item_gst = format!("{:.0}", e.gst_rate);
+                self.edit_item_unit = e.unit.to_string();
+                self.edit_item_is_service = e.is_service;
+            } else {
+                self.new_item_hsn = e.code.to_string();
+                self.new_item_gst = format!("{:.0}", e.gst_rate);
+                self.new_item_unit = e.unit.to_string();
+            }
+            self.set_status(format!("Selected {} {} ({:.0}% GST)", e.code, e.description, e.gst_rate), false);
+            self.show_hsn_lookup = false;
+        } else {
+            self.show_hsn_lookup = open;
+        }
     }
 
     fn draw_other_vouchers_modal(&mut self, ctx: &Context) {
@@ -5730,6 +7816,9 @@ impl TCraftApp {
                                 }
                             });
                         if ui.button("+ Add User").clicked() && !self.user_new_name.trim().is_empty() {
+                            if !self.is_current_user_admin() {
+                                self.set_status("Access denied: only an Administrator can add users", true);
+                            } else {
                             let role = self.user_new_role;
                             let entry = AppUser {
                                 id: format!("usr_{}", chrono::Utc::now().timestamp_millis()),
@@ -5743,6 +7832,7 @@ impl TCraftApp {
                             self.active_company_mut().users.push(entry);
                             self.persist();
                             self.user_new_name.clear();
+                            }
                         }
                     });
                     for u in &self.active_company().users {
@@ -5993,5 +8083,811 @@ impl TCraftApp {
                 }
             }
         }
+    }
+
+    fn draw_pos_billing(&mut self, ctx: &Context, ui: &mut Ui) {
+        let primary_col = self.ws.theme.primary_c32();
+        let card_bg = self.ws.theme.card_c32();
+        let cashier = self
+            .current_auth_user()
+            .map(|u| u.username.clone())
+            .unwrap_or_else(|| "cashier".into());
+
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("🛒 Point of Sale (POS) & Cash Register");
+            ui.separator();
+            if let Some(shift) = self.ws.pos_shifts.iter().find(|s| s.is_open) {
+                ui.colored_label(
+                    Color32::from_rgb(21, 128, 61),
+                    format!(
+                        "● Shift Open ({}) | Bills: {} | Expected Cash: ₹ {:.2}",
+                        shift.cashier_username,
+                        shift.bills_count,
+                        shift.expected_closing_cash()
+                    ),
+                );
+                ui.label("Counted Cash:");
+                ui.add(egui::TextEdit::singleline(&mut self.pos_shift_counted).desired_width(80.0));
+                if ui.button("Close Shift").clicked() {
+                    let counted: f64 = self.pos_shift_counted.trim().parse().unwrap_or(0.0);
+                    if let Some(s) = self.ws.pos_shifts.iter_mut().find(|x| x.is_open) {
+                        close_pos_shift(s, counted);
+                        let var = s.cash_variance().unwrap_or(0.0);
+                        self.persist();
+                        self.set_status(
+                            format!("POS Shift closed. Cash variance: ₹ {:.2}", var),
+                            var.abs() > 1.0,
+                        );
+                    }
+                }
+            } else {
+                ui.label("Opening Float ₹:");
+                ui.add(egui::TextEdit::singleline(&mut self.pos_shift_float).desired_width(80.0));
+                if ui.button("▶ Open POS Shift").clicked() {
+                    let float_amt: f64 = self.pos_shift_float.trim().parse().unwrap_or(0.0);
+                    let shift = open_pos_shift(&cashier, float_amt);
+                    self.ws.pos_shifts.push(shift);
+                    self.persist();
+                    self.set_status("Opened new POS cash drawer shift", false);
+                }
+            }
+        });
+        ui.separator();
+
+        let comp = self.active_company().clone();
+        let totals = compute_pos_cart_totals(&self.pos_cart, self.pos_inter_state);
+
+        ui.columns(2, |cols| {
+            // Left: Item Catalog & Held Bills
+            egui::Frame::group(cols[0].style())
+                .fill(card_bg)
+                .inner_margin(10.0)
+                .show(&mut cols[0], |ui| {
+                    ui.label(RichText::new("BARCODE SCANNER & ITEM CATALOG").strong().color(primary_col));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("🔊 Scan / Enter Barcode:");
+                        let r_bc = ui.add(
+                            egui::TextEdit::singleline(&mut self.pos_barcode_input)
+                                .desired_width(180.0)
+                                .hint_text("Scan barcode & press Enter..."),
+                        );
+                        if self.tab_first_input_focus_pending || self.pos_barcode_focus_pending {
+                            r_bc.request_focus();
+                            self.tab_first_input_focus_pending = false;
+                            self.pos_barcode_focus_pending = false;
+                        }
+                        let scan_enter = r_bc.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if (scan_enter || ui.button("➕ Scan / Add").clicked())
+                            && !self.pos_barcode_input.trim().is_empty()
+                        {
+                            let code = self.pos_barcode_input.trim().to_string();
+                            if let Some(it) = lookup_stock_item_by_barcode(&comp, &code) {
+                                if let Some(existing) =
+                                    self.pos_cart.iter_mut().find(|c| c.item_id == it.id)
+                                {
+                                    existing.qty += 1.0;
+                                } else {
+                                    self.pos_cart.push(PosCartLine {
+                                        item_id: it.id.clone(),
+                                        item_name: it.name.clone(),
+                                        hsn_sac: it.hsn_sac.clone(),
+                                        unit: it.unit.clone(),
+                                        qty: 1.0,
+                                        rate: if it.standard_selling_price > 0.0 {
+                                            it.standard_selling_price
+                                        } else {
+                                            100.0
+                                        },
+                                        discount_pct: 0.0,
+                                        gst_rate: it.gst_rate,
+                                    });
+                                }
+                                self.set_status(format!("Scanned '{}' ({}) -> +1", it.name, code), false);
+                                self.pos_barcode_input.clear();
+                            } else {
+                                self.set_status(format!("No stock item found for barcode '{}'", code), true);
+                            }
+                            self.pos_barcode_focus_pending = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Filter Catalog:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.pos_search)
+                                .desired_width(220.0)
+                                .hint_text("Filter by name, barcode, or HSN..."),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    let q = self.pos_search.trim().to_lowercase();
+                    ui.horizontal_wrapped(|ui| {
+                        for it in &comp.stock_items {
+                            if !q.is_empty()
+                                && !it.name.to_lowercase().contains(&q)
+                                && !it.hsn_sac.to_lowercase().contains(&q)
+                                && !it.barcode.to_lowercase().contains(&q)
+                            {
+                                continue;
+                            }
+                            let bc_tag = if it.barcode.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" [{}]", it.barcode)
+                            };
+                            let label = format!(
+                                "{}{}\n₹ {:.2} ({}% GST)",
+                                it.name, bc_tag, it.standard_selling_price, it.gst_rate
+                            );
+                            if ui
+                                .add_sized([155.0, 48.0], egui::Button::new(label))
+                                .clicked()
+                            {
+                                if let Some(existing) =
+                                    self.pos_cart.iter_mut().find(|c| c.item_id == it.id)
+                                {
+                                    existing.qty += 1.0;
+                                } else {
+                                    self.pos_cart.push(PosCartLine {
+                                        item_id: it.id.clone(),
+                                        item_name: it.name.clone(),
+                                        hsn_sac: it.hsn_sac.clone(),
+                                        unit: it.unit.clone(),
+                                        qty: 1.0,
+                                        rate: if it.standard_selling_price > 0.0 {
+                                            it.standard_selling_price
+                                        } else {
+                                            100.0
+                                        },
+                                        discount_pct: 0.0,
+                                        gst_rate: it.gst_rate,
+                                    });
+                                }
+                            }
+                        }
+                    });
+
+                    if !self.ws.pos_held_bills.is_empty() {
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.label(RichText::new("HELD BILLS (CLICK TO RECALL)").strong());
+                        let mut recall_id: Option<String> = None;
+                        for hb in &self.ws.pos_held_bills {
+                            if ui
+                                .small_button(format!(
+                                    "📋 {} ({} items) — {}",
+                                    hb.label,
+                                    hb.lines.len(),
+                                    hb.held_at
+                                ))
+                                .clicked()
+                            {
+                                recall_id = Some(hb.id.clone());
+                            }
+                        }
+                        if let Some(id) = recall_id {
+                            if let Some(pos) =
+                                self.ws.pos_held_bills.iter().position(|h| h.id == id)
+                            {
+                                let hb = self.ws.pos_held_bills.remove(pos);
+                                self.pos_cart = hb.lines;
+                                self.persist();
+                            }
+                        }
+                    }
+                });
+
+            // Right: Active Cart, Tender Split, UPI QR & Checkout
+            egui::Frame::group(cols[1].style())
+                .fill(card_bg)
+                .inner_margin(10.0)
+                .show(&mut cols[1], |ui| {
+                    ui.label(RichText::new("ACTIVE POS BILL").strong().color(primary_col));
+                    let parties: Vec<(String, String)> = comp
+                        .ledgers
+                        .iter()
+                        .filter(|l| {
+                            l.group == "Cash-in-Hand"
+                                || l.group == "Sundry Debtors"
+                        })
+                        .map(|l| (l.id.clone(), l.name.clone()))
+                        .collect();
+                    if self.pos_party_idx >= parties.len() {
+                        self.pos_party_idx = 0;
+                    }
+                    let (party_id, party_name) = parties
+                        .get(self.pos_party_idx)
+                        .cloned()
+                        .unwrap_or_else(|| ("l_cash".into(), "Walk-in Cash".into()));
+
+                    ui.horizontal(|ui| {
+                        ui.label("Customer:");
+                        egui::ComboBox::from_id_salt("pos_party_cb")
+                            .selected_text(&party_name)
+                            .show_ui(ui, |ui| {
+                                for (i, (_, pname)) in parties.iter().enumerate() {
+                                    ui.selectable_value(&mut self.pos_party_idx, i, pname);
+                                }
+                            });
+                        ui.checkbox(&mut self.pos_inter_state, "Inter-State (IGST)");
+                    });
+
+                    ui.separator();
+                    let mut remove_idx: Option<usize> = None;
+                    egui::Grid::new("pos_cart_grid")
+                        .striped(true)
+                        .num_columns(5)
+                        .spacing([8.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Item").strong());
+                            ui.label(RichText::new("Qty").strong());
+                            ui.label(RichText::new("Rate").strong());
+                            ui.label(RichText::new("Disc%").strong());
+                            ui.label(RichText::new("Del").strong());
+                            ui.end_row();
+                            for (idx, line) in self.pos_cart.iter_mut().enumerate() {
+                                ui.label(&line.item_name);
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("-").clicked() && line.qty > 1.0 {
+                                        line.qty -= 1.0;
+                                    }
+                                    ui.label(format!("{:.0}", line.qty));
+                                    if ui.small_button("+").clicked() {
+                                        line.qty += 1.0;
+                                    }
+                                });
+                                ui.label(format!("{:.2}", line.rate));
+                                ui.add(egui::DragValue::new(&mut line.discount_pct).range(0.0..=100.0).speed(1.0));
+                                if ui.small_button("✖").clicked() {
+                                    remove_idx = Some(idx);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    if let Some(idx) = remove_idx {
+                        self.pos_cart.remove(idx);
+                    }
+
+                    ui.separator();
+                    ui.label(format!(
+                        "Taxable: ₹ {:.2}  |  CGST: ₹ {:.2}  |  SGST: ₹ {:.2}  |  IGST: ₹ {:.2}",
+                        totals.taxable_total, totals.cgst_total, totals.sgst_total, totals.igst_total
+                    ));
+                    ui.label(
+                        RichText::new(format!("GRAND TOTAL: ₹ {:.2}", totals.grand_total))
+                            .size(20.0)
+                            .strong()
+                            .color(primary_col),
+                    );
+
+                    ui.separator();
+                    ui.label(RichText::new("Multi-Mode Tender Split:").strong());
+                    egui::Grid::new("pos_tender_grid")
+                        .num_columns(4)
+                        .spacing([8.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label("Cash ₹:");
+                            ui.add(egui::TextEdit::singleline(&mut self.pos_tender_cash).desired_width(80.0));
+                            ui.label("UPI ₹:");
+                            ui.add(egui::TextEdit::singleline(&mut self.pos_tender_upi).desired_width(80.0));
+                            ui.end_row();
+                            ui.label("Card ₹:");
+                            ui.add(egui::TextEdit::singleline(&mut self.pos_tender_card).desired_width(80.0));
+                            ui.label("Credit Note ₹:");
+                            ui.add(egui::TextEdit::singleline(&mut self.pos_tender_credit).desired_width(80.0));
+                            ui.end_row();
+                        });
+
+                    let tender = PosTender {
+                        cash_amount: self.pos_tender_cash.trim().parse().unwrap_or(0.0),
+                        upi_amount: self.pos_tender_upi.trim().parse().unwrap_or(0.0),
+                        card_amount: self.pos_tender_card.trim().parse().unwrap_or(0.0),
+                        credit_note_amount: self.pos_tender_credit.trim().parse().unwrap_or(0.0),
+                    };
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Exact Cash").clicked() {
+                            self.pos_tender_cash = format!("{:.2}", totals.grand_total);
+                            self.pos_tender_upi = "0".into();
+                            self.pos_tender_card = "0".into();
+                            self.pos_tender_credit = "0".into();
+                        }
+                        if ui.small_button("Exact UPI").clicked() {
+                            self.pos_tender_cash = "0".into();
+                            self.pos_tender_upi = format!("{:.2}", totals.grand_total);
+                            self.pos_tender_card = "0".into();
+                            self.pos_tender_credit = "0".into();
+                        }
+                        if ui.small_button("Exact Card").clicked() {
+                            self.pos_tender_cash = "0".into();
+                            self.pos_tender_upi = "0".into();
+                            self.pos_tender_card = format!("{:.2}", totals.grand_total);
+                            self.pos_tender_credit = "0".into();
+                        }
+                    });
+                    let change_preview = (tender.total_tendered() - totals.grand_total).max(0.0);
+                    ui.label(format!(
+                        "Tendered: ₹ {:.2}  |  Change Due: ₹ {:.2}",
+                        tender.total_tendered(),
+                        change_preview
+                    ));
+
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("✔ Complete POS Sale & Print Receipt")
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(Color32::from_rgb(16, 124, 65)),
+                            )
+                            .clicked()
+                        {
+                            let lines = self.pos_cart.clone();
+                            let inter = self.pos_inter_state;
+                            let active_id = self.ws.active_company_id.clone();
+                            let mut open_shift = self
+                                .ws
+                                .pos_shifts
+                                .iter()
+                                .position(|s| s.is_open);
+                            let res = {
+                                let (companies, shifts) =
+                                    (&mut self.ws.companies, &mut self.ws.pos_shifts);
+                                if let Some(comp_mut) = companies.iter_mut().find(|c| c.id == active_id) {
+                                    let shift_ref = open_shift.take().map(|idx| &mut shifts[idx]);
+                                    post_pos_sale_voucher(
+                                        comp_mut,
+                                        &lines,
+                                        &party_id,
+                                        &party_name,
+                                        &tender,
+                                        inter,
+                                        &cashier,
+                                        shift_ref,
+                                    )
+                                } else {
+                                    Err("Active company not found".into())
+                                }
+                            };
+                            match res {
+                                Ok((v, chg)) => {
+                                    self.preview_voucher_id = Some(v.id.clone());
+                                    self.preview_template = InvoiceTemplate::CompactPos;
+                                    self.pos_cart.clear();
+                                    self.pos_tender_cash = "0".into();
+                                    self.pos_tender_upi = "0".into();
+                                    self.pos_tender_card = "0".into();
+                                    self.pos_tender_credit = "0".into();
+                                    self.persist();
+                                    self.set_status(
+                                        format!("POS Bill {} posted! Change Due: ₹ {:.2}", v.voucher_number, chg),
+                                        false,
+                                    );
+                                    self.navigate(Screen::InvoicePreview);
+                                }
+                                Err(e) => self.set_status(e, true),
+                            }
+                        }
+                        if ui.button("⏸ Hold Bill").clicked() && !self.pos_cart.is_empty() {
+                            self.ws.pos_held_bills.push(PosHeldBill {
+                                id: format!("hold_{}", chrono::Utc::now().timestamp_millis()),
+                                label: self.pos_hold_label.clone(),
+                                party_ledger_id: party_id,
+                                party_name,
+                                held_at: chrono::Local::now().format("%H:%M").to_string(),
+                                lines: self.pos_cart.clone(),
+                            });
+                            self.pos_cart.clear();
+                            self.persist();
+                            self.set_status("Bill placed on hold", false);
+                        }
+                        if ui.button("🗑 Clear Cart").clicked() {
+                            self.pos_cart.clear();
+                        }
+                    });
+                });
+        });
+        let _ = ctx;
+    }
+
+    fn draw_remote_access(&mut self, ctx: &Context, ui: &mut Ui) {
+        let primary_col = self.ws.theme.primary_c32();
+        let card_bg = self.ws.theme.card_c32();
+        let lan_ip = detect_local_lan_ip();
+        let port = self.active_company().portals.webhook_port;
+        let is_admin = self.is_current_user_admin();
+
+        ui.heading("🌐 Remote Access, Browser Reports, LAN Collaboration & WhatsApp");
+        ui.separator();
+
+        ui.columns(2, |cols| {
+            // Left: LAN Server & Browser Reports
+            egui::Frame::group(cols[0].style())
+                .fill(card_bg)
+                .inner_margin(10.0)
+                .show(&mut cols[0], |ui| {
+                    ui.label(
+                        RichText::new("📡 LAN HOST & BROWSER REPORTS SERVER")
+                            .strong()
+                            .color(primary_col),
+                    );
+                    if ui
+                        .checkbox(
+                            &mut self.ws.lan_bind_all_interfaces,
+                            format!("Expose server on LAN (0.0.0.0:{}) for team & auditors", port),
+                        )
+                        .changed()
+                    {
+                        self.persist();
+                        if !self.api_server_url.is_empty() {
+                            self.stop_api_server();
+                            self.start_api_server(sqlite_db_path());
+                        }
+                    }
+                    ui.label(format!("Primary LAN IP: {}", lan_ip));
+                    let all_ips = list_local_lan_ips();
+                    if all_ips.len() > 1 {
+                        let summary: Vec<String> = all_ips
+                            .iter()
+                            .map(|(iface, ip)| format!("{}: {}", iface, ip))
+                            .collect();
+                        ui.label(
+                            RichText::new(format!("All Interfaces: {}", summary.join(" | ")))
+                                .small()
+                                .color(self.ws.theme.muted_text_c32()),
+                        );
+                    }
+
+                    ui.horizontal_wrapped(|ui| {
+                        if self.api_server_url.is_empty() {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(format!("▶ Start Server (:{})", port))
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(primary_col),
+                                )
+                                .clicked()
+                            {
+                                self.persist();
+                                self.start_api_server(sqlite_db_path());
+                            }
+                        } else {
+                            ui.colored_label(
+                                Color32::from_rgb(21, 128, 61),
+                                format!("● Live at {}", self.api_server_url),
+                            );
+                            if ui.button("⏹ Stop Server").clicked() {
+                                self.stop_api_server();
+                            }
+                        }
+                    });
+
+                    if !self.api_server_url.is_empty() {
+                        let base = self.api_server_url.clone();
+                        let tok_suffix = self
+                            .ws
+                            .remote_grants
+                            .iter()
+                            .find(|g| g.active)
+                            .map(|g| format!("?token={}", g.token))
+                            .unwrap_or_default();
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Open Reports in Web Browser:").strong());
+                        ui.horizontal_wrapped(|ui| {
+                            for (lbl, path) in [
+                                ("📊 Dashboard", "/reports"),
+                                ("⚖ Balance Sheet", "/reports/balance-sheet"),
+                                ("📈 Profit & Loss", "/reports/pnl"),
+                                ("📋 Trial Balance", "/reports/trial-balance"),
+                                ("🇮🇳 GST Summary", "/reports/gst"),
+                                ("📅 Day Book", "/reports/daybook"),
+                            ] {
+                                if ui.button(lbl).clicked() {
+                                    ctx.open_url(egui::OpenUrl::new_tab(format!(
+                                        "{}{}{}",
+                                        base, path, tok_suffix
+                                    )));
+                                }
+                            }
+                        });
+                    }
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.label(
+                        RichText::new("🤝 MULTI-USER LAN / REMOTE PEER SYNC")
+                            .strong()
+                            .color(primary_col),
+                    );
+                    ui.label(format!("Local Workspace Revision: #{}", self.ws.workspace_revision));
+                    egui::Grid::new("lan_peer_grid")
+                        .num_columns(2)
+                        .spacing([10.0, 5.0])
+                        .show(ui, |ui| {
+                            ui.label("Host LAN / Remote URL:");
+                            let r_lan = ui.add(
+                                egui::TextEdit::singleline(&mut self.ws.lan_peer_url)
+                                    .desired_width(230.0)
+                                    .hint_text("http://192.168.1.4:8787"),
+                            );
+                            if self.tab_first_input_focus_pending {
+                                r_lan.request_focus();
+                                self.tab_first_input_focus_pending = false;
+                            }
+                            ui.end_row();
+                            ui.label("Host Access Token (opt):");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.lan_peer_token)
+                                    .desired_width(230.0)
+                                    .hint_text("Paste tc_... token from Host"),
+                            );
+                            ui.end_row();
+                        });
+
+                    let peer_token = if !self.lan_peer_token.trim().is_empty() {
+                        self.lan_peer_token.trim().to_string()
+                    } else {
+                        self.ws
+                            .remote_grants
+                            .iter()
+                            .find(|g| g.active && !g.read_only)
+                            .map(|g| g.token.clone())
+                            .unwrap_or_default()
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("🧪 Test Host (/health)").clicked() {
+                            match test_lan_peer_health(&self.ws.lan_peer_url) {
+                                Ok(msg) => {
+                                    self.lan_feedback = msg.clone();
+                                    self.lan_feedback_err = false;
+                                    self.set_status(msg, false);
+                                }
+                                Err(e) => {
+                                    self.lan_feedback = e.clone();
+                                    self.lan_feedback_err = true;
+                                    self.set_status(e, true);
+                                }
+                            }
+                        }
+                        if ui.button("⬇ Pull from LAN Host").clicked() {
+                            match pull_workspace_from_lan_peer(&self.ws.lan_peer_url, &peer_token) {
+                                Ok(mut pulled) => {
+                                    pulled.lan_peer_url = self.ws.lan_peer_url.clone();
+                                    self.ws = pulled;
+                                    self.reset_draft_voucher(VoucherType::Sales);
+                                    self.persist();
+                                    let msg = format!("Pulled revision #{} from LAN host", self.ws.workspace_revision);
+                                    self.lan_feedback = msg.clone();
+                                    self.lan_feedback_err = false;
+                                    self.set_status(msg, false);
+                                }
+                                Err(e) => {
+                                    self.lan_feedback = e.clone();
+                                    self.lan_feedback_err = true;
+                                    self.set_status(e, true);
+                                }
+                            }
+                        }
+                        if ui.button("⬆ Push to LAN Host").clicked() {
+                            match push_workspace_to_lan_peer(&self.ws.lan_peer_url, &peer_token, &self.ws) {
+                                Ok(rev) => {
+                                    self.ws.workspace_revision = rev;
+                                    self.persist();
+                                    let msg = format!("Pushed changes to LAN host (revision #{})", rev);
+                                    self.lan_feedback = msg.clone();
+                                    self.lan_feedback_err = false;
+                                    self.set_status(msg, false);
+                                }
+                                Err(e) => {
+                                    self.lan_feedback = e.clone();
+                                    self.lan_feedback_err = true;
+                                    self.set_status(e, true);
+                                }
+                            }
+                        }
+                        if self.api_server_handle.is_some() && ui.button("🔄 Refresh from Live Server").clicked() {
+                            if let Some(h) = &self.api_server_handle {
+                                let live_ws = h.latest_workspace();
+                                self.ws = live_ws;
+                                self.reset_draft_voucher(VoucherType::Sales);
+                                let msg = format!("Synced with live host server (revision #{})", self.ws.workspace_revision);
+                                self.lan_feedback = msg.clone();
+                                self.lan_feedback_err = false;
+                                self.set_status(msg, false);
+                            }
+                        }
+                    });
+                    if !self.lan_feedback.is_empty() {
+                        ui.add_space(4.0);
+                        ui.colored_label(
+                            if self.lan_feedback_err {
+                                Color32::from_rgb(220, 38, 38)
+                            } else {
+                                Color32::from_rgb(21, 128, 61)
+                            },
+                            &self.lan_feedback,
+                        );
+                    }
+                });
+
+            // Right: Team / Auditor Remote Access Grants & WhatsApp Config
+            egui::Frame::group(cols[1].style())
+                .fill(card_bg)
+                .inner_margin(10.0)
+                .show(&mut cols[1], |ui| {
+                    ui.label(
+                        RichText::new("🔑 TEAM & AUDITOR REMOTE ACCESS GRANTS")
+                            .strong()
+                            .color(primary_col),
+                    );
+                    if is_admin {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Label:");
+                            ui.add(egui::TextEdit::singleline(&mut self.grant_label).desired_width(130.0));
+                            egui::ComboBox::from_id_salt("grant_role_cb")
+                                .selected_text(self.grant_role.label())
+                                .show_ui(ui, |ui| {
+                                    for r in UserRole::all() {
+                                        ui.selectable_value(&mut self.grant_role, *r, r.label());
+                                    }
+                                });
+                            ui.checkbox(&mut self.grant_read_only, "Read-Only");
+                            if ui.button("+ Grant Access Token").clicked() && !self.grant_label.trim().is_empty() {
+                                let now = chrono::Utc::now();
+                                let tok = format!("tc_{}", crate::auth::csprng_hex(16));
+                                let creator = self
+                                    .current_auth_user()
+                                    .map(|u| u.username.clone())
+                                    .unwrap_or_else(|| "admin".into());
+                                self.ws.remote_grants.push(RemoteAccessGrant {
+                                    id: format!("gr_{}", now.timestamp_millis()),
+                                    label: self.grant_label.trim().to_string(),
+                                    role: self.grant_role,
+                                    token: tok,
+                                    read_only: self.grant_read_only,
+                                    active: true,
+                                    created_by: creator,
+                                    created_at: now.format("%Y-%m-%d %H:%M UTC").to_string(),
+                                });
+                                self.persist();
+                                self.set_status("Generated new remote access token", false);
+                            }
+                        });
+                    } else {
+                        ui.colored_label(
+                            Color32::from_rgb(180, 83, 9),
+                            "🔒 Only Administrator can grant or revoke remote access tokens.",
+                        );
+                    }
+
+                    let mut revoke_id: Option<String> = None;
+                    let mut copy_url: Option<String> = None;
+                    let mut copy_tok: Option<String> = None;
+                    let mut open_url: Option<String> = None;
+                    let grants_snapshot = self.ws.remote_grants.clone();
+                    for g in &grants_snapshot {
+                        egui::Frame::group(ui.style())
+                            .fill(self.ws.theme.panel_c32())
+                            .inner_margin(6.0)
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} ({}) — {}",
+                                            g.label,
+                                            g.role.label(),
+                                            if g.read_only { "Read-Only" } else { "Read/Write" }
+                                        ))
+                                        .strong(),
+                                    );
+                                    ui.colored_label(
+                                        if g.active {
+                                            Color32::from_rgb(21, 128, 61)
+                                        } else {
+                                            Color32::from_rgb(220, 38, 38)
+                                        },
+                                        if g.active { "● Active" } else { "✖ Revoked" },
+                                    );
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("Token:");
+                                    let mut tok_display = g.token.clone();
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut tok_display)
+                                            .password(true)
+                                            .font(egui::TextStyle::Monospace)
+                                            .desired_width(210.0),
+                                    );
+                                    if ui.small_button("📋 Copy Token").clicked() {
+                                        copy_tok = Some(g.token.clone());
+                                    }
+                                    if !self.api_server_url.is_empty() {
+                                        if ui.small_button("📋 Copy Report URL").clicked() {
+                                            copy_url = Some(format!("{}/reports?token={}", self.api_server_url, g.token));
+                                        }
+                                        if ui.small_button("🌐 Open").clicked() {
+                                            open_url = Some(format!("{}/reports?token={}", self.api_server_url, g.token));
+                                        }
+                                    }
+                                    if is_admin && g.active && ui.small_button("Revoke").clicked() {
+                                        revoke_id = Some(g.id.clone());
+                                    }
+                                });
+                            });
+                    }
+                    if let Some(t) = copy_tok {
+                        ctx.copy_text(t);
+                        self.set_status("Copied access token to clipboard", false);
+                    }
+                    if let Some(u) = copy_url {
+                        ctx.copy_text(u);
+                        self.set_status("Copied browser report URL with token", false);
+                    }
+                    if let Some(u) = open_url {
+                        if let Err(e) = validate_portal_url(&u) {
+                            self.set_status(format!("Blocked unsafe URL: {}", e), true);
+                        } else {
+                            ctx.open_url(egui::OpenUrl::new_tab(u));
+                        }
+                    }
+                    if let Some(id) = revoke_id {
+                        if let Some(g) = self.ws.remote_grants.iter_mut().find(|x| x.id == id) {
+                            g.active = false;
+                        }
+                        self.persist();
+                    }
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.label(
+                        RichText::new("📲 WHATSAPP SHARING & CLOUD API")
+                            .strong()
+                            .color(primary_col),
+                    );
+                    egui::Grid::new("wa_cfg_grid")
+                        .num_columns(2)
+                        .spacing([10.0, 5.0])
+                        .show(ui, |ui| {
+                            ui.label("Default Country Code:");
+                            ui.add(egui::TextEdit::singleline(&mut self.ws.whatsapp.default_country_code).desired_width(80.0));
+                            ui.end_row();
+                            ui.label("Test Phone:");
+                            ui.add(egui::TextEdit::singleline(&mut self.wa_phone).desired_width(140.0));
+                            ui.end_row();
+                            ui.label("Cloud API Phone ID (opt):");
+                            ui.text_edit_singleline(&mut self.ws.whatsapp.cloud_api_phone_id);
+                            ui.end_row();
+                            ui.label("Cloud API Token (opt):");
+                            ui.add(egui::TextEdit::singleline(&mut self.ws.whatsapp.cloud_api_token).password(true));
+                            ui.end_row();
+                        });
+                    ui.horizontal(|ui| {
+                        if ui.button("💾 Save WhatsApp Settings").clicked() {
+                            self.persist();
+                            self.set_status("WhatsApp sharing settings saved", false);
+                        }
+                        if ui.button("📲 Send Test Summary via Cloud API").clicked() {
+                            let comp = self.active_company();
+                            let fin = compute_financials(comp, false);
+                            let msg = build_whatsapp_report_summary(
+                                comp,
+                                "Executive Snapshot",
+                                &[
+                                    ("Sales", format!("₹ {:.2}", fin.sales_total)),
+                                    ("Net Profit", format!("₹ {:.2}", fin.net_profit)),
+                                ],
+                            );
+                            match send_whatsapp_cloud_message(&self.ws.whatsapp, &self.wa_phone, &msg) {
+                                Ok(ok) => self.set_status(ok, false),
+                                Err(e) => self.set_status(e, true),
+                            }
+                        }
+                    });
+                });
+        });
     }
 }

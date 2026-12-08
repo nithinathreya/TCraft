@@ -505,6 +505,7 @@ pub fn create_default_workspace() -> WorkspaceData {
             opening_rate: 52_000.0,
             standard_selling_price: 68_000.0,
             is_service: false,
+            barcode: "8901234500011".into(),
         },
         StockItem {
             id: "item_2".into(),
@@ -521,6 +522,7 @@ pub fn create_default_workspace() -> WorkspaceData {
             opening_rate: 18_500.0,
             standard_selling_price: 24_500.0,
             is_service: false,
+            barcode: "8901234500028".into(),
         },
         StockItem {
             id: "item_3".into(),
@@ -537,6 +539,7 @@ pub fn create_default_workspace() -> WorkspaceData {
             opening_rate: 0.0,
             standard_selling_price: 15_000.0,
             is_service: true,
+            barcode: "SVC-IT-001".into(),
         },
     ];
 
@@ -863,6 +866,51 @@ pub fn create_default_workspace() -> WorkspaceData {
         shortcuts: default_shortcuts(),
         default_export_dir: String::new(),
         theme: crate::theme_engine::ThemeConfig::default(),
+        setup_mode: crate::auth::SetupMode::Developer,
+        auth_users: vec![crate::auth::default_developer_admin()],
+        cloud_connectors: crate::cloud_sync::default_cloud_connectors(),
+        remote_dbs: vec![crate::cloud_sync::RemoteDbConfig::default()],
+        pos_shifts: Vec::new(),
+        pos_held_bills: Vec::new(),
+        remote_grants: Vec::new(),
+        whatsapp: WhatsAppConfig::default(),
+        lan_bind_all_interfaces: false,
+        lan_peer_url: String::new(),
+        workspace_revision: 1,
+        saved_views: Vec::new(),
+        voucher_more_details: std::collections::HashMap::new(),
+    }
+}
+
+pub fn create_unconfigured_workspace() -> WorkspaceData {
+    let blank = create_blank_company(
+        "My Company",
+        "27ABCDE1234F1Z5",
+        "Maharashtra",
+        "27",
+        "2025-04-01",
+    );
+    let cid = blank.id.clone();
+    WorkspaceData {
+        companies: vec![blank],
+        active_company_id: cid,
+        group_companies: Vec::new(),
+        shortcuts: default_shortcuts(),
+        default_export_dir: String::new(),
+        theme: crate::theme_engine::ThemeConfig::default(),
+        setup_mode: crate::auth::SetupMode::Unconfigured,
+        auth_users: Vec::new(),
+        cloud_connectors: crate::cloud_sync::default_cloud_connectors(),
+        remote_dbs: vec![crate::cloud_sync::RemoteDbConfig::default()],
+        pos_shifts: Vec::new(),
+        pos_held_bills: Vec::new(),
+        remote_grants: Vec::new(),
+        whatsapp: WhatsAppConfig::default(),
+        lan_bind_all_interfaces: false,
+        lan_peer_url: String::new(),
+        workspace_revision: 1,
+        saved_views: Vec::new(),
+        voucher_more_details: std::collections::HashMap::new(),
     }
 }
 
@@ -883,21 +931,18 @@ pub fn load_workspace() -> WorkspaceData {
     }
 
     let p = workspace_file_path();
-    let ws = if let Ok(text) = fs::read_to_string(&p) {
-        if let Ok(ws) = serde_json::from_str::<WorkspaceData>(&text) {
+    if let Ok(text) = fs::read_to_string(&p) {
+        if let Ok(mut ws) = serde_json::from_str::<WorkspaceData>(&text) {
             if !ws.companies.is_empty() {
-                ws
-            } else {
-                create_default_workspace()
+                if ws.setup_mode == crate::auth::SetupMode::Unconfigured {
+                    ws.setup_mode = crate::auth::SetupMode::Normal;
+                }
+                let _ = crate::sqlite_store::save_workspace_to_sqlite(&db_path, &ws);
+                return ws;
             }
-        } else {
-            create_default_workspace()
         }
-    } else {
-        create_default_workspace()
-    };
-    let _ = crate::sqlite_store::save_workspace_to_sqlite(&db_path, &ws);
-    ws
+    }
+    create_unconfigured_workspace()
 }
 
 pub fn save_workspace(ws: &WorkspaceData) -> Result<(), String> {

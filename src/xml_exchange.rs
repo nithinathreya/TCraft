@@ -2,19 +2,52 @@ use crate::gst::INDIAN_STATES;
 use crate::models::{Company, DrCr, Ledger};
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if matches!(ch as u32, 0x00..=0x08 | 0x0B..=0x0C | 0x0E..=0x1F) {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
+/// Single-pass XML entity unescaping (avoids double-unescaping `&amp;lt;` -> `<`).
 fn xml_unescape(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp_idx) = rest.find('&') {
+        out.push_str(&rest[..amp_idx]);
+        let after = &rest[amp_idx..];
+        if let Some(r) = after.strip_prefix("&amp;") {
+            out.push('&');
+            rest = r;
+        } else if let Some(r) = after.strip_prefix("&lt;") {
+            out.push('<');
+            rest = r;
+        } else if let Some(r) = after.strip_prefix("&gt;") {
+            out.push('>');
+            rest = r;
+        } else if let Some(r) = after.strip_prefix("&quot;") {
+            out.push('"');
+            rest = r;
+        } else if let Some(r) = after.strip_prefix("&apos;") {
+            out.push('\'');
+            rest = r;
+        } else {
+            out.push('&');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Exports all company ledgers into TCraft XML envelope format.
@@ -112,6 +145,7 @@ pub fn import_ledgers_from_xml(company: &mut Company, xml_content: &str) -> Resu
 
         let raw_bal: f64 = extract_tag_value(block, "OPENINGBALANCE")
             .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
             .unwrap_or(0.0);
         let opening_drcr = if raw_bal < 0.0 { DrCr::Dr } else { DrCr::Cr };
         let opening_balance = raw_bal.abs();

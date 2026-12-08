@@ -70,6 +70,7 @@ fn make_item(id: &str, name: &str, hsn: &str, gst_rate: f64, open_qty: f64, open
         godown: "Main Location".into(),
         is_service: false,
         standard_selling_price: open_rate,
+        barcode: String::new(),
     }
 }
 

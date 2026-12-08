@@ -171,11 +171,31 @@ pub fn export_audit_to_excel(path: &Path, report: &AuditReport) -> Result<(), St
     Ok(())
 }
 
+fn sanitize_excel_formula_cell(s: &str) -> String {
+    let trimmed = s.trim_start();
+    if trimmed.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{}", s)
+    } else {
+        s.to_string()
+    }
+}
+
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        // Strip disallowed XML 1.0 control characters
+        if matches!(ch as u32, 0x00..=0x08 | 0x0B..=0x0C | 0x0E..=0x1F) {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn col_letter(mut col_idx: usize) -> String {
@@ -225,14 +245,17 @@ fn build_minimal_xlsx(rows: &[Vec<String>]) -> Vec<u8> {
             let cell_ref = format!("{}{}", col_letter(c_idx), r_idx + 1);
             if r_idx >= 2 && (8..=13).contains(&c_idx) {
                 if let Ok(num) = val.parse::<f64>() {
-                    sheet.push_str(&format!("<c r=\"{}\"><v>{:.2}</v></c>", cell_ref, num));
-                    continue;
+                    if num.is_finite() {
+                        sheet.push_str(&format!("<c r=\"{}\"><v>{:.2}</v></c>", cell_ref, num));
+                        continue;
+                    }
                 }
             }
+            let safe_val = sanitize_excel_formula_cell(val);
             sheet.push_str(&format!(
                 "<c r=\"{}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
                 cell_ref,
-                xml_escape(val)
+                xml_escape(&safe_val)
             ));
         }
         sheet.push_str("</row>");

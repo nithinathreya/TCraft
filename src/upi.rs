@@ -11,13 +11,14 @@ pub fn build_upi_uri(bank: &BankAccount, amount: f64, invoice_no: &str, note: &s
     });
     let tr = url_encode(invoice_no.trim());
     let tn = url_encode(note.trim());
+    let safe_amount = if amount.is_finite() { amount.max(0.0) } else { 0.0 };
     format!(
         "upi://pay?pa={}&pn={}&tr={}&tn={}&am={:.2}&cu=INR",
         pa,
         pn,
         tr,
         tn,
-        amount.max(0.0)
+        safe_amount
     )
 }
 

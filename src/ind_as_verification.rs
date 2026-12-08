@@ -274,6 +274,7 @@ fn verify_ind_as_2_inventory_weighted_average_and_conservation() {
         opening_rate: 1000.0, // Opening Value = 10,000
         standard_selling_price: 1500.0,
         is_service: false,
+        barcode: String::new(),
     });
 
     // Lot 1: Purchase 10 @ 1400 = 14,000; Lot 2: Purchase 20 @ 1300 = 26,000
