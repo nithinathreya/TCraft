@@ -101,6 +101,45 @@ pub fn build_whatsapp_wa_me_url(phone: &str, default_country_code: &str, message
     }
 }
 
+/// Opens WhatsApp Desktop directly (if installed on macOS) or falls back to `wa.me` in the browser.
+pub fn open_whatsapp_chat(phone: &str, default_country_code: &str, message: &str) -> Result<String, String> {
+    let normalized = normalize_whatsapp_phone(phone, default_country_code);
+    let encoded = percent_encode_wa(message);
+    let desktop_uri = if normalized.is_empty() {
+        format!("whatsapp://send?text={}", encoded)
+    } else {
+        format!("whatsapp://send?phone={}&text={}", normalized, encoded)
+    };
+    let web_url = build_whatsapp_wa_me_url(phone, default_country_code, message);
+
+    #[cfg(target_os = "macos")]
+    {
+        let has_desktop = std::path::Path::new("/Applications/WhatsApp.app").exists()
+            || directories::UserDirs::new()
+                .map(|u| u.home_dir().join("Applications/WhatsApp.app").exists())
+                .unwrap_or(false);
+        if has_desktop {
+            if let Ok(st) = std::process::Command::new("/usr/bin/open")
+                .arg(&desktop_uri)
+                .status()
+            {
+                if st.success() {
+                    return Ok(desktop_uri);
+                }
+            }
+        }
+        if let Ok(st) = std::process::Command::new("/usr/bin/open")
+            .arg(&web_url)
+            .status()
+        {
+            if st.success() {
+                return Ok(web_url);
+            }
+        }
+    }
+    Ok(web_url)
+}
+
 fn validate_whatsapp_phone_id(raw: &str) -> Result<&str, String> {
     let phone_id = raw.trim();
     if phone_id.is_empty() || phone_id.len() > 32 || !phone_id.bytes().all(|b| b.is_ascii_digit()) {
@@ -229,10 +268,9 @@ pub fn send_whatsapp_cloud_pdf(
             .await
             .map_err(|e| format!("WhatsApp media upload error: {}", e))?;
         if !up_resp.status().is_success() {
-            return Err(format!(
-                "WhatsApp media upload HTTP {}",
-                up_resp.status().as_u16()
-            ));
+            let status = up_resp.status().as_u16();
+            let err_body = up_resp.text().await.unwrap_or_default();
+            return Err(format!("WhatsApp media upload HTTP {}: {}", status, err_body));
         }
         let up_json: serde_json::Value = up_resp
             .json()
@@ -265,21 +303,20 @@ pub fn send_whatsapp_cloud_pdf(
         if msg_resp.status().is_success() {
             Ok(format!("Sent PDF '{}' to +{} via WhatsApp Cloud API", filename, to))
         } else {
-            Err(format!(
-                "WhatsApp document send HTTP {}",
-                msg_resp.status().as_u16()
-            ))
+            let status = msg_resp.status().as_u16();
+            let err_body = msg_resp.text().await.unwrap_or_default();
+            Err(format!("WhatsApp document send HTTP {}: {}", status, err_body))
         }
     })
 }
 
-/// Reveals a generated PDF in the OS file explorer (Finder/Explorer) so it can be attached in WhatsApp Desktop/Web.
-pub fn reveal_pdf_in_file_manager(pdf_path: &std::path::Path) {
+/// Copies a generated PDF file reference to the OS clipboard (macOS) so `Cmd+V` pastes the PDF file directly into WhatsApp.
+pub fn copy_pdf_file_to_clipboard(pdf_path: &std::path::Path) -> bool {
     let Ok(canon) = std::fs::canonicalize(pdf_path) else {
-        return;
+        return false;
     };
     if !canon.is_file() {
-        return;
+        return false;
     }
     let is_pdf = canon
         .extension()
@@ -287,32 +324,24 @@ pub fn reveal_pdf_in_file_manager(pdf_path: &std::path::Path) {
         .map(|e| e.eq_ignore_ascii_case("pdf"))
         .unwrap_or(false);
     if !is_pdf {
-        return;
-    }
-    let canon_str = canon.to_string_lossy();
-    if canon_str.starts_with("\\\\") || canon_str.starts_with('-') {
-        return;
+        return false;
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("/usr/bin/open")
-            .arg("-R")
-            .arg("--")
-            .arg(&canon)
-            .spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer")
-            .arg(format!("/select,{}", canon.display()))
-            .spawn();
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(parent) = canon.parent() {
-            let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
+        if let Ok(status) = std::process::Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg("on run argv")
+            .arg("-e")
+            .arg("set the clipboard to POSIX file (item 1 of argv)")
+            .arg("-e")
+            .arg("end run")
+            .arg(canon.as_os_str())
+            .status()
+        {
+            return status.success();
         }
     }
+    false
 }
 
 #[cfg(test)]

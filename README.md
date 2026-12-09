@@ -2,7 +2,7 @@
 
 A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, Indian GST, banking, UPI QR, visual analytics, and multi-template PDF invoicing application built with `eframe` / `egui` and backed by SQLite.
 
-[![Version](https://img.shields.io/badge/Version-0.0.7--alpha-blue.svg)](releases/0.0.7-alpha)
+[![Version](https://img.shields.io/badge/Version-0.0.8--alpha-blue.svg)](releases/0.0.8-alpha)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Changelog](https://img.shields.io/badge/Changelog-CHANGELOG.md-brightgreen.svg)](CHANGELOG.md)
@@ -66,7 +66,7 @@ A cross-platform (macOS, Windows & Linux) Rust desktop accounting, inventory, In
 - **Help Center, Ind AS & CA Practice Guide (`help_guide.rs`, `F1`)**: Built-in searchable reference covering all app features, Ind AS 1/2/7/109/115/19 accounting procedures, and CA/ICAI workflows (Form 3CD, Sec 40A(3), Sec 43B(h), SA 520, GST audit).
 - **Built-in MCP Server (`mcp.rs`)**: Start/Stop in-app HTTP MCP server (`:8788/mcp`) or `tcraft --mcp` stdio JSON-RPC 2.0 with 11 AI tools.
 - **ERP Compliance & Logistics (`erp_extensions.rs`, `logistics.rs`)**: TDS/TCS deduction engine (`194C`, `194J`, `194H`, `194I`, `194Q`, `206C(1H)`), Budgets & variance, Cost Centres, Interest calculation, FY Split, Lorry Receipts (LR), Trip profitability, Batch/Expiry tracking, and Multi-Currency Forex gain/loss.
-- **Lean 4 Mathematical Spec & 48 Automated Tests (`proofs/TCraftInvariants.lean`, `test_md_suite.rs`, `ind_as_verification.rs`)**: Formal Lean 4 theorem definitions and 48 passing unit tests covering Ind AS, GST, Ratio Analysis, Bill-wise installments/advances, Cheque Book leaf partitions, ERP Compliance, Logistics, POS, HSN/SAC, Auth, SmartFind, Theme/Font Engines, Axum API, and SQLite persistence.
+- **Lean 4 Mathematical Spec & 50 Automated Tests (`proofs/TCraftInvariants.lean`, `test_md_suite.rs`, `ind_as_verification.rs`)**: Formal Lean 4 theorem definitions and 50 passing unit tests covering Ind AS, GST, Ratio Analysis, Bill-wise installments/advances/aging, Cheque Book leaf partitions, ERP Compliance, Logistics, POS, HSN/SAC, Auth, SmartFind, Theme/Font/UI-Size Engines, Axum API, MCP (24 tools), and SQLite persistence.
 
 ---
 
@@ -137,7 +137,7 @@ app/
 
 ### Build, Test & Run
 ```bash
-# Run all 48 unit & verification tests
+# Run all 50 unit & verification tests
 cargo test
 
 # Build release binary

@@ -15,13 +15,30 @@ pub struct UiPalette {
     pub success: Color32,
     pub danger: Color32,
     pub warning: Color32,
+    pub font_scale: f32,
+    pub content_scale: f32,
+    pub body_font_size: f32,
+    pub heading_font_size: f32,
+    pub card_margin: f32,
+    pub grid_spacing: [f32; 2],
     pub input_height: f32,
     pub input_width: f32,
     pub button_height: f32,
 }
 
 impl UiPalette {
+    /// Scales a base textbox width proportionally with the active UI/Font size.
+    #[allow(dead_code)]
+    pub fn text_width(&self, base_px: f32) -> f32 {
+        let scale = self.content_scale.max(self.font_scale).clamp(0.85, 1.50);
+        (base_px * scale).round()
+    }
+
     pub fn from_theme(cfg: &ThemeConfig, ctx_text: Color32) -> Self {
+        let fscale = cfg.font_scale.clamp(0.75, 1.60);
+        let cscale = cfg.content_scale.clamp(0.75, 1.50);
+        let body_px = 13.5 * fscale;
+        let min_ctrl_h = body_px + 10.0;
         Self {
             panel: cfg.panel_c32(),
             card: cfg.card_c32(),
@@ -33,9 +50,15 @@ impl UiPalette {
             success: Color32::from_rgb(21, 128, 61),
             danger: Color32::from_rgb(220, 38, 38),
             warning: Color32::from_rgb(180, 83, 9),
-            input_height: cfg.input_height.clamp(22.0, 38.0),
-            input_width: cfg.input_width.clamp(140.0, 360.0),
-            button_height: cfg.button_height.clamp(22.0, 38.0),
+            font_scale: fscale,
+            content_scale: cscale,
+            body_font_size: body_px,
+            heading_font_size: 19.0 * fscale,
+            card_margin: (12.0 * cscale).clamp(6.0, 22.0),
+            grid_spacing: [(12.0 * cscale).clamp(6.0, 20.0), (6.0 * cscale).clamp(3.0, 12.0)],
+            input_height: (cfg.input_height * cscale).max(min_ctrl_h).clamp(22.0, 58.0),
+            input_width: (cfg.input_width * cscale).clamp(120.0, 540.0),
+            button_height: (cfg.button_height * cscale).max(min_ctrl_h).clamp(22.0, 58.0),
         }
     }
 }
@@ -51,7 +74,7 @@ pub fn section_card<R>(
     egui::Frame::group(ui.style())
         .fill(palette.card)
         .stroke(Stroke::new(1.0_f32, palette.border))
-        .inner_margin(12.0)
+        .inner_margin(palette.card_margin)
         .show(ui, |ui| {
             if !title.is_empty() {
                 ui.label(RichText::new(title).strong().color(palette.primary));
@@ -73,13 +96,16 @@ pub fn scrollable_modal(
     max_body_height: f32,
     add_contents: impl FnOnce(&mut Ui),
 ) {
-    let screen_h = ctx.screen_rect().height().max(480.0);
+    let screen = ctx.screen_rect();
+    let screen_w = screen.width().max(640.0);
+    let screen_h = screen.height().max(480.0);
+    let safe_w = width.min((screen_w - 48.0).max(320.0));
     let safe_h = max_body_height.min((screen_h - 140.0).max(220.0));
     egui::Window::new(title)
         .open(open)
         .collapsible(false)
         .resizable(false)
-        .fixed_size(Vec2::new(width, safe_h))
+        .fixed_size(Vec2::new(safe_w, safe_h))
         .anchor(anchor, offset)
         .show(ctx, |ui| {
             egui::ScrollArea::vertical()
@@ -89,6 +115,23 @@ pub fn scrollable_modal(
                     add_contents(ui);
                 });
         });
+}
+
+/// Renders a single-line TextEdit with uniform content-aware sizing and placeholder hint.
+pub fn sized_textbox(
+    ui: &mut Ui,
+    text: &mut String,
+    palette: &UiPalette,
+    base_width: f32,
+    hint: &str,
+) -> egui::Response {
+    let w = palette.text_width(base_width);
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .desired_width(w)
+            .min_size(Vec2::new(w, palette.input_height))
+            .hint_text(hint),
+    )
 }
 
 /// Renders a single-line TextEdit with uniform sizing and optional automatic focus request.

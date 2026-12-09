@@ -353,4 +353,25 @@ mod tests {
         assert_eq!(report[0].bucket_31_to_60, 6000.0);
         assert_eq!(report[0].bills[0].days_overdue, 43);
     }
+
+    #[test]
+    fn test_default_workspace_bill_wise_receivables_and_payables_aging() {
+        let ws = crate::sample_data::create_default_workspace();
+        let comp = &ws.companies[0];
+
+        // As of 2026-12-09 (0-30 bucket)
+        let recv_dec = get_receivables_ageing_report(comp, "2026-12-09");
+        assert_eq!(recv_dec.len(), 2);
+        let total_recv: f64 = recv_dec.iter().map(|r| r.total_outstanding).sum();
+        assert_eq!(round2(total_recv), 89_390.0); // 60,480 + 28,910
+
+        let pay_dec = get_payables_ageing_report(comp, "2026-12-09");
+        assert_eq!(pay_dec.len(), 1);
+        assert_eq!(pay_dec[0].total_outstanding, 122_720.0);
+
+        // As of 2027-01-05 (31-60 bucket for 2026-11-15/22/25 due dates)
+        let recv_jan = get_receivables_ageing_report(comp, "2027-01-05");
+        let b31_60: f64 = recv_jan.iter().map(|r| r.bucket_31_to_60).sum();
+        assert_eq!(round2(b31_60), 89_390.0);
+    }
 }

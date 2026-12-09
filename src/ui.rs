@@ -62,7 +62,7 @@ use crate::theme_engine::{
     apply_theme_to_egui, GatewaySection, KpiTileKind, SidebarPosition, StatusBarPosition,
     TextBoxAlign, ThemeConfig, ThemePreset, TopBarPosition,
 };
-use crate::ui_engine::{focused_textbox, scrollable_modal, UiPalette};
+use crate::ui_engine::{focused_textbox, scrollable_modal, sized_textbox, UiPalette};
 use crate::smart_find::{SearchEntityKind, SmartFindIndex};
 use crate::sqlite_store::{
     export_database_as_json, get_migration_state, import_database_from_json,
@@ -71,7 +71,7 @@ use crate::sqlite_store::{
 use crate::upi::{build_upi_uri, generate_qr_color_image};
 use crate::whatsapp_share::{
     build_whatsapp_invoice_text, build_whatsapp_report_summary, build_whatsapp_wa_me_url,
-    reveal_pdf_in_file_manager, send_whatsapp_cloud_message, send_whatsapp_cloud_pdf,
+    open_whatsapp_chat, send_whatsapp_cloud_message,
 };
 use crate::xml_exchange::{export_ledgers_to_xml, import_ledgers_from_xml};
 use egui::{
@@ -270,6 +270,8 @@ pub struct TCraftApp {
     pub emp_uan: String,
     pub emp_bank: String,
     pub emp_ifsc: String,
+    pub emp_esi_no: String,
+    pub view_employee_id: Option<String>,
     pub emp_basic: String,
     pub emp_hra: String,
     pub emp_conv: String,
@@ -518,6 +520,8 @@ impl TCraftApp {
             emp_uan: String::new(),
             emp_bank: String::new(),
             emp_ifsc: String::new(),
+            emp_esi_no: String::new(),
+            view_employee_id: None,
             emp_basic: "30000".into(),
             emp_hra: "12000".into(),
             emp_conv: "2000".into(),
@@ -1514,10 +1518,12 @@ impl TCraftApp {
         }
 
         // Rearrangeable Shortcuts / Navigation Bar (Left, Right, Top Strip, or Hidden)
+        let nav_scale = self.ws.theme.content_scale.max(self.ws.theme.font_scale).clamp(0.85, 1.50);
+        let nav_w = (176.0 * nav_scale).clamp(168.0, 268.0);
         match nav_pos {
             SidebarPosition::Left => {
                 egui::SidePanel::left("tcraft_nav_bar")
-                    .exact_width(172.0)
+                    .exact_width(nav_w)
                     .resizable(false)
                     .show(ctx, |ui| {
                         self.draw_right_bar(ui);
@@ -1525,7 +1531,7 @@ impl TCraftApp {
             }
             SidebarPosition::Right => {
                 egui::SidePanel::right("tcraft_nav_bar")
-                    .exact_width(172.0)
+                    .exact_width(nav_w)
                     .resizable(false)
                     .show(ctx, |ui| {
                         self.draw_right_bar(ui);
@@ -1915,6 +1921,48 @@ impl TCraftApp {
                     });
                 }
                 ui.separator();
+                ui.label(RichText::new("Display & UI Size").small().strong());
+                ui.horizontal(|ui| {
+                    ui.label("Font:");
+                    if ui.small_button("A-").on_hover_text("Decrease Font Size").clicked() {
+                        self.ws.theme.font_scale = (self.ws.theme.font_scale - 0.08).clamp(0.75, 1.60);
+                        self.persist();
+                    }
+                    ui.label(format!("{:.0}px", self.ws.theme.body_font_px()));
+                    if ui.small_button("A+").on_hover_text("Increase Font Size").clicked() {
+                        self.ws.theme.font_scale = (self.ws.theme.font_scale + 0.08).clamp(0.75, 1.60);
+                        self.persist();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("UI Size:");
+                    if ui.small_button(" - ").on_hover_text("Decrease Content/UI Size").clicked() {
+                        self.ws.theme.content_scale = (self.ws.theme.content_scale - 0.10).clamp(0.75, 1.50);
+                        self.persist();
+                    }
+                    ui.label(format!("{:.0}%", self.ws.theme.content_scale * 100.0));
+                    if ui.small_button(" + ").on_hover_text("Increase Content/UI Size").clicked() {
+                        self.ws.theme.content_scale = (self.ws.theme.content_scale + 0.10).clamp(0.75, 1.50);
+                        self.persist();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    for sp in crate::theme_engine::UiSizePreset::all() {
+                        let short = match sp {
+                            crate::theme_engine::UiSizePreset::Compact => "S",
+                            crate::theme_engine::UiSizePreset::Standard => "M",
+                            crate::theme_engine::UiSizePreset::Comfortable => "L",
+                            crate::theme_engine::UiSizePreset::Large => "XL",
+                            crate::theme_engine::UiSizePreset::ExtraLarge => "2XL",
+                        };
+                        if ui.small_button(short).on_hover_text(sp.label()).clicked() {
+                            self.ws.theme.apply_ui_size_preset(*sp);
+                            self.persist();
+                            self.set_status(format!("Applied UI Size: {}", sp.label()), false);
+                        }
+                    }
+                });
+                ui.separator();
                 if ui.button("🛠 Theme & Layout Studio...").clicked() {
                     self.settings_tab = 6;
                     self.navigate(Screen::CompanySettings);
@@ -1999,6 +2047,7 @@ impl TCraftApp {
     }
 
     fn draw_right_bar(&mut self, ui: &mut Ui) {
+        let pal = self.palette(ui);
         ui.add_space(6.0);
         ui.label(
             RichText::new("SHORTCUTS")
@@ -2008,7 +2057,12 @@ impl TCraftApp {
         );
         ui.separator();
 
-        let btn_size = Vec2::new(156.0, 26.0);
+        let btn_w = (ui.available_width() - 10.0).max(148.0);
+        let btn_size = Vec2::new(btn_w, pal.button_height);
+        egui::ScrollArea::vertical()
+            .id_salt("shortcut_bar_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
         if ui.add_sized(btn_size, egui::Button::new("🏠 Gateway")).clicked() {
             self.navigate(Screen::Gateway);
         }
@@ -2077,6 +2131,7 @@ impl TCraftApp {
         if ui.add_sized(btn_size, egui::Button::new("Ctrl+N: Calculator")).clicked() {
             self.show_calculator = !self.show_calculator;
         }
+            });
     }
 
     fn draw_horizontal_shortcut_bar(&mut self, ui: &mut Ui) {
@@ -2366,13 +2421,13 @@ impl TCraftApp {
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
                 ui.label("Voucher No:");
-                let r_vno = ui.text_edit_singleline(&mut self.draft_voucher.voucher_number);
+                let r_vno = ui.add(egui::TextEdit::singleline(&mut self.draft_voucher.voucher_number).desired_width(175.0));
                 if self.tab_first_input_focus_pending {
                     r_vno.request_focus();
                     self.tab_first_input_focus_pending = false;
                 }
                 ui.label("Date (YYYY-MM-DD):");
-                ui.text_edit_singleline(&mut self.draft_voucher.date);
+                ui.add(egui::TextEdit::singleline(&mut self.draft_voucher.date).desired_width(125.0));
                 ui.end_row();
 
                 if self.draft_voucher.voucher_type.supports_items() {
@@ -2508,7 +2563,7 @@ impl TCraftApp {
                                     }
                                 }
                             });
-                        if ui.add(egui::TextEdit::singleline(&mut line.hsn_sac).desired_width(70.0)).changed() {
+                        if ui.add(egui::TextEdit::singleline(&mut line.hsn_sac).desired_width(100.0)).changed() {
                             changed = true;
                         }
                         if ui.add(egui::DragValue::new(&mut line.qty).speed(0.5).range(0.0..=100000.0)).changed() {
@@ -2767,11 +2822,11 @@ impl TCraftApp {
                             });
                     }
                     ui.label("Bill Ref:");
-                    ui.add(egui::TextEdit::singleline(&mut self.draft_bill_name).desired_width(110.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.draft_bill_name).desired_width(145.0));
                     ui.label("Credit Days:");
-                    ui.add(egui::TextEdit::singleline(&mut self.draft_bill_days).desired_width(45.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.draft_bill_days).desired_width(70.0));
                     ui.label("Amount:");
-                    ui.add(egui::TextEdit::singleline(&mut self.draft_bill_amount).desired_width(85.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.draft_bill_amount).desired_width(110.0));
                     if ui.button("+ Add Bill Ref").clicked() {
                         let bname = if self.draft_bill_name.trim().is_empty() {
                             self.draft_voucher.voucher_number.clone()
@@ -2838,13 +2893,13 @@ impl TCraftApp {
         self.draw_saved_views_bar(ui);
         ui.horizontal_wrapped(|ui| {
             ui.label("Excel Export From:");
-            let r_db = ui.add(egui::TextEdit::singleline(&mut self.excel_from_date).desired_width(90.0));
+            let r_db = ui.add(egui::TextEdit::singleline(&mut self.excel_from_date).desired_width(115.0));
             if self.tab_first_input_focus_pending {
                 r_db.request_focus();
                 self.tab_first_input_focus_pending = false;
             }
             ui.label("To:");
-            ui.add(egui::TextEdit::singleline(&mut self.excel_to_date).desired_width(90.0));
+            ui.add(egui::TextEdit::singleline(&mut self.excel_to_date).desired_width(115.0));
             if ui.button("📊 Export Invoices to Excel (.xlsx)").clicked() {
                 let comp = self.active_company();
                 let out_path = PathBuf::from(&self.export_dir).join(format!(
@@ -2958,7 +3013,7 @@ impl TCraftApp {
                     ui.label(RichText::new("Create New Ledger").strong());
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Name:");
-                        let r_ln = ui.text_edit_singleline(&mut self.new_ledger_name);
+                        let r_ln = ui.add(egui::TextEdit::singleline(&mut self.new_ledger_name).desired_width(220.0));
                         if self.tab_first_input_focus_pending {
                             r_ln.request_focus();
                             self.tab_first_input_focus_pending = false;
@@ -2974,7 +3029,7 @@ impl TCraftApp {
                                 }
                             });
                         ui.label("GSTIN:");
-                        ui.add(egui::TextEdit::singleline(&mut self.new_ledger_gstin).desired_width(130.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_ledger_gstin).desired_width(185.0));
                         ui.label("State:");
                         egui::ComboBox::from_id_salt("ml_st")
                             .selected_text(format!(
@@ -2990,7 +3045,7 @@ impl TCraftApp {
                                 }
                             });
                         ui.label("Op. Bal:");
-                        ui.add(egui::TextEdit::singleline(&mut self.new_ledger_opening).desired_width(75.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_ledger_opening).desired_width(110.0));
                         if ui.button(self.new_ledger_drcr.label()).clicked() {
                             self.new_ledger_drcr = match self.new_ledger_drcr {
                                 DrCr::Dr => DrCr::Cr,
@@ -3092,11 +3147,11 @@ impl TCraftApp {
                     ui.label(RichText::new("Create New Stock Item").strong().color(primary_col));
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Name:");
-                        ui.add(egui::TextEdit::singleline(&mut self.new_item_name).desired_width(150.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_item_name).desired_width(190.0));
                         ui.label("Barcode / SKU:");
-                        ui.add(egui::TextEdit::singleline(&mut self.new_item_barcode).desired_width(110.0).hint_text("e.g. 8901234500011"));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_item_barcode).desired_width(155.0).hint_text("e.g. 8901234500011"));
                         ui.label("HSN/SAC:");
-                        ui.add(egui::TextEdit::singleline(&mut self.new_item_hsn).desired_width(80.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_item_hsn).desired_width(110.0));
                         if ui.small_button("🔍 HSN/SAC Lookup").clicked() {
                             self.hsn_lookup_for_edit = false;
                             self.hsn_lookup_query.clear();
@@ -3104,11 +3159,11 @@ impl TCraftApp {
                             self.hsn_lookup_focus_pending = true;
                         }
                         ui.label("GST %:");
-                        ui.add(egui::TextEdit::singleline(&mut self.new_item_gst).desired_width(45.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_item_gst).desired_width(70.0));
                         ui.label("Selling Rate:");
-                        ui.add(egui::TextEdit::singleline(&mut self.new_item_rate).desired_width(75.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_item_rate).desired_width(105.0));
                         ui.label("Op. Qty:");
-                        ui.add(egui::TextEdit::singleline(&mut self.new_item_qty).desired_width(55.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_item_qty).desired_width(80.0));
                         if ui.button("+ Create Stock Item").clicked() && !self.new_item_name.trim().is_empty() {
                             let gst: f64 = self.new_item_gst.parse().unwrap_or(18.0);
                             let rate: f64 = self.new_item_rate.parse().unwrap_or(0.0);
@@ -3145,11 +3200,11 @@ impl TCraftApp {
                         ui.label(RichText::new("Update Stock Item (HSN/SAC & Barcode)").strong().color(primary_col));
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Name:");
-                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_name).desired_width(150.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_name).desired_width(190.0));
                             ui.label("Barcode:");
-                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_barcode).desired_width(110.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_barcode).desired_width(155.0));
                             ui.label("HSN/SAC:");
-                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_hsn).desired_width(80.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_hsn).desired_width(110.0));
                             if ui.small_button("🔍 HSN/SAC Lookup").clicked() {
                                 self.hsn_lookup_for_edit = true;
                                 self.hsn_lookup_query.clear();
@@ -3157,11 +3212,11 @@ impl TCraftApp {
                                 self.hsn_lookup_focus_pending = true;
                             }
                             ui.label("GST %:");
-                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_gst).desired_width(45.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_gst).desired_width(70.0));
                             ui.label("Unit:");
-                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_unit).desired_width(50.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_unit).desired_width(75.0));
                             ui.label("Rate:");
-                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_rate).desired_width(75.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.edit_item_rate).desired_width(105.0));
                             ui.checkbox(&mut self.edit_item_is_service, "Service (SAC)");
                             if ui.button("✔ Save Changes").clicked() {
                                 let gst: f64 = self.edit_item_gst.parse().unwrap_or(18.0);
@@ -3242,7 +3297,7 @@ impl TCraftApp {
                     ui.label(RichText::new("Create Custom Account Group").strong());
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Group Name:");
-                        ui.text_edit_singleline(&mut self.new_group_name);
+                        ui.add(egui::TextEdit::singleline(&mut self.new_group_name).desired_width(200.0));
                         ui.label("Under Parent:");
                         egui::ComboBox::from_id_salt("ng_parent")
                             .selected_text(&self.new_group_parent)
@@ -4109,16 +4164,16 @@ impl TCraftApp {
                 let comp = self.active_company_mut();
                 egui::Grid::new("cs_id_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                     ui.label("Company Name:");
-                    ui.text_edit_singleline(&mut comp.name);
+                    ui.add(egui::TextEdit::singleline(&mut comp.name).desired_width(280.0));
                     ui.end_row();
                     ui.label("Mailing Name:");
-                    ui.text_edit_singleline(&mut comp.mailing_name);
+                    ui.add(egui::TextEdit::singleline(&mut comp.mailing_name).desired_width(280.0));
                     ui.end_row();
                     ui.label("Address:");
                     if comp.addresses.is_empty() {
                         comp.addresses.push(String::new());
                     }
-                    ui.text_edit_singleline(&mut comp.addresses[0]);
+                    ui.add(egui::TextEdit::singleline(&mut comp.addresses[0]).desired_width(340.0));
                     ui.end_row();
                     ui.label("State & GST Code:");
                     egui::ComboBox::from_id_salt("cs_state")
@@ -4133,13 +4188,13 @@ impl TCraftApp {
                         });
                     ui.end_row();
                     ui.label("Financial Year From:");
-                    ui.text_edit_singleline(&mut comp.financial_year_start);
+                    ui.add(egui::TextEdit::singleline(&mut comp.financial_year_start).desired_width(130.0));
                     ui.end_row();
                     ui.label("Mobile / Phone:");
-                    ui.text_edit_singleline(&mut comp.mobile);
+                    ui.add(egui::TextEdit::singleline(&mut comp.mobile).desired_width(170.0));
                     ui.end_row();
                     ui.label("Email:");
-                    ui.text_edit_singleline(&mut comp.email);
+                    ui.add(egui::TextEdit::singleline(&mut comp.email).desired_width(260.0));
                     ui.end_row();
                 });
                 if ui.button("💾 Save Company Details").clicked() {
@@ -4293,7 +4348,7 @@ impl TCraftApp {
                 ui.checkbox(&mut comp.features.enable_gst, "Enable Goods and Services Tax (GST - India)");
                 ui.horizontal(|ui| {
                     ui.label("GSTIN/UIN:");
-                    ui.text_edit_singleline(&mut comp.features.gstin);
+                    ui.add(egui::TextEdit::singleline(&mut comp.features.gstin).desired_width(190.0));
                 });
                 ui.checkbox(&mut comp.features.enable_e_invoice, "Enable e-Invoice (IRN + QR)");
                 ui.checkbox(&mut comp.features.enable_e_way_bill, "Enable e-Way Bill");
@@ -4316,7 +4371,7 @@ impl TCraftApp {
                 ui.checkbox(&mut comp.security.vault_enabled, "Enable TCraft Vault Encryption Flag");
                 ui.horizontal(|ui| {
                     ui.label("Admin Username:");
-                    ui.text_edit_singleline(&mut comp.security.admin_username);
+                    ui.add(egui::TextEdit::singleline(&mut comp.security.admin_username).desired_width(180.0));
                 });
                 if ui.button("💾 Save F12 Security").clicked() {
                     self.persist();
@@ -4808,6 +4863,17 @@ impl TCraftApp {
                         ui.checkbox(&mut self.ws.theme.dark_mode, "Dark Mode");
                         ui.checkbox(&mut self.ws.theme.compact_mode, "Compact Spacing Mode");
                         ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Quick Size:").strong());
+                            for sp in crate::theme_engine::UiSizePreset::all() {
+                                if ui.small_button(sp.label()).clicked() {
+                                    self.ws.theme.apply_ui_size_preset(*sp);
+                                    self.persist();
+                                    self.set_status(format!("Applied UI Size: {}", sp.label()), false);
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
                         egui::Grid::new("theme_color_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                             ui.label("Panel Background:");
                             ui.color_edit_button_srgb(&mut self.ws.theme.panel_bg);
@@ -4827,8 +4893,17 @@ impl TCraftApp {
                             ui.label("Corner Radius:");
                             ui.add(egui::Slider::new(&mut self.ws.theme.corner_radius, 0.0..=14.0).suffix(" px"));
                             ui.end_row();
+                            ui.label("Font Size (Body):");
+                            let mut body_px = self.ws.theme.body_font_px();
+                            if ui.add(egui::Slider::new(&mut body_px, 10.0..=22.0).step_by(0.5).suffix(" px")).changed() {
+                                self.ws.theme.set_body_font_px(body_px);
+                            }
+                            ui.end_row();
                             ui.label("Font Scale:");
-                            ui.add(egui::Slider::new(&mut self.ws.theme.font_scale, 0.85..=1.25).suffix("x"));
+                            ui.add(egui::Slider::new(&mut self.ws.theme.font_scale, 0.75..=1.60).suffix("x"));
+                            ui.end_row();
+                            ui.label("Content / UI Size:");
+                            ui.add(egui::Slider::new(&mut self.ws.theme.content_scale, 0.75..=1.50).suffix("x"));
                             ui.end_row();
                             ui.label("Text Box Height:");
                             ui.add(egui::Slider::new(&mut self.ws.theme.input_height, 22.0..=38.0).suffix(" px"));
@@ -4975,7 +5050,7 @@ impl TCraftApp {
                                     .spacing([10.0, 5.0])
                                     .show(ui, |ui| {
                                         ui.label("Profile Label:");
-                                        ui.text_edit_singleline(&mut db.label);
+                                        ui.add(egui::TextEdit::singleline(&mut db.label).desired_width(180.0));
                                         ui.end_row();
                                         ui.label("Engine Type:");
                                         egui::ComboBox::from_id_salt("remote_db_kind_cb")
@@ -4989,27 +5064,27 @@ impl TCraftApp {
                                             });
                                         ui.end_row();
                                         ui.label("Host:");
-                                        ui.text_edit_singleline(&mut db.host);
+                                        ui.add(egui::TextEdit::singleline(&mut db.host).desired_width(220.0));
                                         ui.end_row();
                                         ui.label("Port:");
                                         let mut port_str = db.port.to_string();
-                                        if ui.text_edit_singleline(&mut port_str).changed() {
+                                        if ui.add(egui::TextEdit::singleline(&mut port_str).desired_width(95.0)).changed() {
                                             if let Ok(p) = port_str.trim().parse::<u16>() {
                                                 db.port = p;
                                             }
                                         }
                                         ui.end_row();
                                         ui.label("Database Name:");
-                                        ui.text_edit_singleline(&mut db.database);
+                                        ui.add(egui::TextEdit::singleline(&mut db.database).desired_width(180.0));
                                         ui.end_row();
                                         ui.label("Username:");
-                                        ui.text_edit_singleline(&mut db.username);
+                                        ui.add(egui::TextEdit::singleline(&mut db.username).desired_width(180.0));
                                         ui.end_row();
                                         ui.label("Password / Token:");
                                         ui.add(egui::TextEdit::singleline(&mut db.auth_token_or_password).password(true));
                                         ui.end_row();
                                         ui.label("HTTP Sync URL (optional):");
-                                        ui.text_edit_singleline(&mut db.endpoint_url);
+                                        ui.add(egui::TextEdit::singleline(&mut db.endpoint_url).desired_width(300.0));
                                         ui.end_row();
                                     });
                                 ui.checkbox(&mut db.use_tls, "Require TLS / SSL");
@@ -5207,21 +5282,22 @@ impl TCraftApp {
             }
             _ => {
                 // Bank Accounts & UPI Settings
+                let pal = self.palette(ui);
                 ui.label(RichText::new("Add New Bank Account (with UPI ID for Invoice QR Codes)").strong());
-                egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
-                    egui::Grid::new("add_bank_grid").num_columns(4).spacing([10.0, 5.0]).show(ui, |ui| {
+                egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(pal.card_margin).show(ui, |ui| {
+                    egui::Grid::new("add_bank_grid").num_columns(4).spacing(pal.grid_spacing).show(ui, |ui| {
                         ui.label("Bank Name:");
-                        ui.text_edit_singleline(&mut self.bank_name);
+                        sized_textbox(ui, &mut self.bank_name, &pal, 220.0, "e.g. HDFC Bank");
                         ui.label("A/c Holder Name:");
-                        ui.text_edit_singleline(&mut self.bank_holder);
+                        sized_textbox(ui, &mut self.bank_holder, &pal, 240.0, "Company or Account Holder");
                         ui.end_row();
                         ui.label("Account Number:");
-                        ui.text_edit_singleline(&mut self.bank_acc_no);
+                        sized_textbox(ui, &mut self.bank_acc_no, &pal, 210.0, "e.g. 50200012345678");
                         ui.label("IFSC Code:");
-                        ui.text_edit_singleline(&mut self.bank_ifsc);
+                        sized_textbox(ui, &mut self.bank_ifsc, &pal, 160.0, "e.g. HDFC0000240");
                         ui.end_row();
                         ui.label("Branch:");
-                        ui.text_edit_singleline(&mut self.bank_branch);
+                        sized_textbox(ui, &mut self.bank_branch, &pal, 210.0, "e.g. Fort, Mumbai");
                         ui.label("Account Type:");
                         egui::ComboBox::from_id_salt("b_type_cb")
                             .selected_text(self.bank_type.label())
@@ -5234,12 +5310,12 @@ impl TCraftApp {
                             });
                         ui.end_row();
                         ui.label("UPI ID (VPA):");
-                        ui.text_edit_singleline(&mut self.bank_upi);
+                        sized_textbox(ui, &mut self.bank_upi, &pal, 220.0, "e.g. business@hdfcbank");
                         ui.label("UPI Merchant Name:");
-                        ui.text_edit_singleline(&mut self.bank_merchant);
+                        sized_textbox(ui, &mut self.bank_merchant, &pal, 220.0, "Display name on QR");
                         ui.end_row();
                         ui.label("NetBanking Website URL:");
-                        ui.text_edit_singleline(&mut self.bank_portal_url);
+                        sized_textbox(ui, &mut self.bank_portal_url, &pal, 280.0, "https://netbanking.hdfcbank.com");
                         ui.label("");
                         ui.label("");
                         ui.end_row();
@@ -5453,7 +5529,7 @@ impl TCraftApp {
             }
             ui.separator();
             ui.label("WhatsApp:");
-            ui.add(egui::TextEdit::singleline(&mut self.wa_phone).desired_width(110.0).hint_text("10-digit phone"));
+            ui.add(egui::TextEdit::singleline(&mut self.wa_phone).desired_width(160.0).hint_text("10-digit phone"));
             if ui.button("📲 Share on WhatsApp").clicked() {
                 if let Some(v) = comp
                     .vouchers
@@ -5486,25 +5562,28 @@ impl TCraftApp {
                         .join(format!("Invoice_{}.pdf", safe_num));
                     match export_invoice_pdf(&out_path, &comp, v, self.preview_template, bank) {
                         Ok(()) => {
-                            if !self.ws.whatsapp.cloud_api_phone_id.trim().is_empty()
-                                && !self.ws.whatsapp.cloud_api_token.trim().is_empty()
-                                && !self.wa_phone.trim().is_empty()
-                            {
-                                let caption = format!(
-                                    "Invoice {} — ₹ {:.2} ({})",
-                                    v.voucher_number, v.grand_total, comp.name
-                                );
-                                match send_whatsapp_cloud_pdf(
-                                    &self.ws.whatsapp,
-                                    &self.wa_phone,
-                                    &out_path,
-                                    &caption,
-                                ) {
-                                    Ok(ok) => self.set_status(ok, false),
-                                    Err(e) => self.set_status(e, true),
+                            let cloud_ready = !self.ws.whatsapp.cloud_api_phone_id.trim().is_empty()
+                                && !self.ws.whatsapp.cloud_api_token.trim().is_empty();
+                            if cloud_ready {
+                                if self.wa_phone.trim().is_empty() {
+                                    self.set_status("Enter recipient WhatsApp phone number to send PDF via Cloud API", true);
+                                } else {
+                                    let caption = format!(
+                                        "Invoice {} — ₹ {:.2} ({})",
+                                        v.voucher_number, v.grand_total, comp.name
+                                    );
+                                    match crate::whatsapp_share::send_whatsapp_cloud_pdf(
+                                        &self.ws.whatsapp,
+                                        &self.wa_phone,
+                                        &out_path,
+                                        &caption,
+                                    ) {
+                                        Ok(ok) => self.set_status(ok, false),
+                                        Err(e) => self.set_status(e, true),
+                                    }
                                 }
                             } else {
-                                reveal_pdf_in_file_manager(&out_path);
+                                let copied_pdf = crate::whatsapp_share::copy_pdf_file_to_clipboard(&out_path);
                                 let mut msg = build_whatsapp_invoice_text(&comp, v);
                                 msg.push_str(&format!(
                                     "\n\n[Attached PDF: {}]",
@@ -5513,17 +5592,37 @@ impl TCraftApp {
                                         .map(|n| n.to_string_lossy().to_string())
                                         .unwrap_or_default()
                                 ));
-                                let url = build_whatsapp_wa_me_url(
+                                match open_whatsapp_chat(
                                     &self.wa_phone,
                                     &self.ws.whatsapp.default_country_code,
                                     &msg,
-                                );
-                                ctx.open_url(egui::OpenUrl::new_tab(url));
+                                ) {
+                                    Ok(_launched) => {
+                                        #[cfg(not(target_os = "macos"))]
+                                        {
+                                            let url = build_whatsapp_wa_me_url(
+                                                &self.wa_phone,
+                                                &self.ws.whatsapp.default_country_code,
+                                                &msg,
+                                            );
+                                            ctx.open_url(egui::OpenUrl::new_tab(url));
+                                        }
+                                    }
+                                    Err(_) => {
+                                        let url = build_whatsapp_wa_me_url(
+                                            &self.wa_phone,
+                                            &self.ws.whatsapp.default_country_code,
+                                            &msg,
+                                        );
+                                        ctx.open_url(egui::OpenUrl::new_tab(url));
+                                    }
+                                }
                                 self.set_status(
-                                    format!(
-                                        "Exported {} & opened WhatsApp — drag-drop the revealed PDF to send!",
-                                        out_path.display()
-                                    ),
+                                    if copied_pdf {
+                                        format!("Opened WhatsApp & copied PDF ({}) to clipboard — press Cmd+V in chat to send!", out_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+                                    } else {
+                                        format!("Opened WhatsApp with invoice summary (PDF saved at {})", out_path.display())
+                                    },
                                     false,
                                 );
                             }
@@ -5939,40 +6038,46 @@ impl TCraftApp {
     }
 
     fn draw_payroll_inner(&mut self, ui: &mut Ui) {
-        egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(10.0).show(ui, |ui| {
+        let pal = self.palette(ui);
+        egui::Frame::group(ui.style()).fill(Color32::WHITE).inner_margin(pal.card_margin).show(ui, |ui| {
             ui.label(RichText::new("Add Employee to Payroll").strong());
-            egui::Grid::new("add_emp_grid").num_columns(4).spacing([10.0, 5.0]).show(ui, |ui| {
+            egui::Grid::new("add_emp_grid").num_columns(4).spacing(pal.grid_spacing).show(ui, |ui| {
                 ui.label("Employee Name:");
-                let r_emp = ui.text_edit_singleline(&mut self.emp_name);
+                let r_emp = sized_textbox(ui, &mut self.emp_name, &pal, 220.0, "Full Name");
                 if self.tab_first_input_focus_pending {
                     r_emp.request_focus();
                     self.tab_first_input_focus_pending = false;
                 }
                 ui.label("Designation:");
-                ui.text_edit_singleline(&mut self.emp_designation);
+                sized_textbox(ui, &mut self.emp_designation, &pal, 200.0, "e.g. Senior Accountant");
                 ui.end_row();
                 ui.label("Department / Group:");
-                ui.text_edit_singleline(&mut self.emp_group);
+                sized_textbox(ui, &mut self.emp_group, &pal, 190.0, "e.g. Finance");
                 ui.label("PAN:");
-                ui.text_edit_singleline(&mut self.emp_pan);
+                sized_textbox(ui, &mut self.emp_pan, &pal, 150.0, "e.g. ABCDE1234F");
                 ui.end_row();
                 ui.label("UAN (EPF):");
-                ui.text_edit_singleline(&mut self.emp_uan);
+                sized_textbox(ui, &mut self.emp_uan, &pal, 180.0, "12-digit UAN");
+                ui.label("ESI Number:");
+                sized_textbox(ui, &mut self.emp_esi_no, &pal, 180.0, "17-digit ESIC No.");
+                ui.end_row();
                 ui.label("Bank Account:");
-                ui.text_edit_singleline(&mut self.emp_bank);
+                sized_textbox(ui, &mut self.emp_bank, &pal, 200.0, "Salary A/c Number");
+                ui.label("IFSC Code:");
+                sized_textbox(ui, &mut self.emp_ifsc, &pal, 150.0, "e.g. SBIN0000300");
                 ui.end_row();
                 ui.label("Basic Salary (₹):");
-                ui.text_edit_singleline(&mut self.emp_basic);
+                sized_textbox(ui, &mut self.emp_basic, &pal, 150.0, "e.g. 45000");
                 ui.label("HRA (₹):");
-                ui.text_edit_singleline(&mut self.emp_hra);
+                sized_textbox(ui, &mut self.emp_hra, &pal, 150.0, "e.g. 18000");
                 ui.end_row();
                 ui.label("Conveyance (₹):");
-                ui.text_edit_singleline(&mut self.emp_conv);
+                sized_textbox(ui, &mut self.emp_conv, &pal, 150.0, "e.g. 2000");
                 ui.label("Monthly TDS (₹):");
-                ui.text_edit_singleline(&mut self.emp_tds);
+                sized_textbox(ui, &mut self.emp_tds, &pal, 150.0, "e.g. 0");
                 ui.end_row();
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.emp_pf, "EPF Applicable (12%)");
                 ui.checkbox(&mut self.emp_esi, "ESIC Applicable (0.75% if Gross <= 21k)");
                 ui.checkbox(&mut self.emp_pt, "Professional Tax (₹200/mo)");
@@ -5984,7 +6089,7 @@ impl TCraftApp {
                         designation: self.emp_designation.trim().into(),
                         pan: self.emp_pan.trim().to_uppercase(),
                         uan: self.emp_uan.trim().into(),
-                        esi_number: String::new(),
+                        esi_number: self.emp_esi_no.trim().into(),
                         bank_account: self.emp_bank.trim().into(),
                         ifsc_code: self.emp_ifsc.trim().to_uppercase(),
                         monthly_basic: self.emp_basic.trim().parse().unwrap_or(0.0),
@@ -6000,6 +6105,7 @@ impl TCraftApp {
                     self.emp_name.clear();
                     self.emp_pan.clear();
                     self.emp_uan.clear();
+                    self.emp_esi_no.clear();
                     self.set_status("Employee added to Payroll", false);
                 }
             });
@@ -6013,7 +6119,7 @@ impl TCraftApp {
         let mut total_tds = 0.0;
         let mut total_net = 0.0;
 
-        egui::Grid::new("emp_tbl").striped(true).num_columns(8).spacing([12.0, 5.0]).show(ui, |ui| {
+        egui::Grid::new("emp_tbl").striped(true).num_columns(9).spacing([12.0, 5.0]).show(ui, |ui| {
             ui.label(RichText::new("Employee").strong());
             ui.label(RichText::new("Designation").strong());
             ui.label(RichText::new("Basic").strong());
@@ -6022,6 +6128,7 @@ impl TCraftApp {
             ui.label(RichText::new("PT").strong());
             ui.label(RichText::new("TDS").strong());
             ui.label(RichText::new("Net Payable").strong());
+            ui.label(RichText::new("Details").strong());
             ui.end_row();
 
             for e in &comp.employees {
@@ -6045,9 +6152,57 @@ impl TCraftApp {
                 ui.label(format!("{:.2}", pt));
                 ui.label(format!("{:.2}", tds));
                 ui.label(RichText::new(format!("₹ {:.2}", net)).strong());
+                if ui.small_button("👁 View").clicked() {
+                    self.view_employee_id = Some(e.id.clone());
+                }
                 ui.end_row();
             }
         });
+
+        if let Some(ref emp_id) = self.view_employee_id.clone() {
+            if let Some(e) = comp.employees.iter().find(|x| &x.id == emp_id) {
+                let mut open = true;
+                let gross = round2(e.monthly_basic + e.hra + e.conveyance);
+                let pf = if e.pf_applicable { round2(e.monthly_basic * 0.12) } else { 0.0 };
+                let esic = if e.esi_applicable && gross <= 21_000.0 { round2(gross * 0.0075) } else { 0.0 };
+                let pt = if e.pt_applicable { 200.0 } else { 0.0 };
+                let net = round2((gross - pf - esic - pt - e.tds_monthly).max(0.0));
+                scrollable_modal(
+                    ui.ctx(),
+                    "👤 Employee Onboarding Details",
+                    &mut open,
+                    egui::Align2::CENTER_CENTER,
+                    [0.0, 0.0],
+                    480.0,
+                    440.0,
+                    |ui| {
+                        ui.label(RichText::new(&e.name).size(16.0).strong().color(pal.primary));
+                        ui.label(RichText::new(format!("{} · {}", e.designation, e.group)).color(pal.muted));
+                        ui.separator();
+                        egui::Grid::new("emp_view_modal_grid").num_columns(2).spacing(pal.grid_spacing).show(ui, |ui| {
+                            ui.label(RichText::new("Employee ID:").strong()); ui.label(&e.id); ui.end_row();
+                            ui.label(RichText::new("PAN:").strong()); ui.label(if e.pan.is_empty() { "—" } else { &e.pan }); ui.end_row();
+                            ui.label(RichText::new("UAN (EPF):").strong()); ui.label(if e.uan.is_empty() { "—" } else { &e.uan }); ui.end_row();
+                            ui.label(RichText::new("ESI Number:").strong()); ui.label(if e.esi_number.is_empty() { "—" } else { &e.esi_number }); ui.end_row();
+                            ui.label(RichText::new("Bank Account:").strong()); ui.label(if e.bank_account.is_empty() { "—" } else { &e.bank_account }); ui.end_row();
+                            ui.label(RichText::new("IFSC Code:").strong()); ui.label(if e.ifsc_code.is_empty() { "—" } else { &e.ifsc_code }); ui.end_row();
+                            ui.label(RichText::new("Monthly Basic:").strong()); ui.label(format!("₹ {:.2}", e.monthly_basic)); ui.end_row();
+                            ui.label(RichText::new("HRA:").strong()); ui.label(format!("₹ {:.2}", e.hra)); ui.end_row();
+                            ui.label(RichText::new("Conveyance:").strong()); ui.label(format!("₹ {:.2}", e.conveyance)); ui.end_row();
+                            ui.label(RichText::new("Gross Salary:").strong()); ui.label(format!("₹ {:.2}", gross)); ui.end_row();
+                            ui.label(RichText::new("EPF (12%):").strong()); ui.label(if e.pf_applicable { format!("Applicable (₹ {:.2})", pf) } else { "No".into() }); ui.end_row();
+                            ui.label(RichText::new("ESIC (0.75%):").strong()); ui.label(if e.esi_applicable { format!("Applicable (₹ {:.2})", esic) } else { "No".into() }); ui.end_row();
+                            ui.label(RichText::new("Professional Tax:").strong()); ui.label(if e.pt_applicable { format!("Applicable (₹ {:.2})", pt) } else { "No".into() }); ui.end_row();
+                            ui.label(RichText::new("Monthly TDS:").strong()); ui.label(format!("₹ {:.2}", e.tds_monthly)); ui.end_row();
+                            ui.label(RichText::new("Net Payable:").strong()); ui.label(RichText::new(format!("₹ {:.2}", net)).strong().color(pal.success)); ui.end_row();
+                        });
+                    },
+                );
+                if !open {
+                    self.view_employee_id = None;
+                }
+            }
+        }
 
         ui.add_space(8.0);
         if ui.button("💼 Process Monthly Payroll & Post Ctrl+F4 Voucher").clicked() && total_gross > 0.0 {
@@ -6333,14 +6488,14 @@ impl TCraftApp {
                 ui.label(RichText::new("Extracted Invoice Details (Editable before Journal Posting)").strong());
                 egui::Grid::new("pdf_imp_grid").num_columns(4).spacing([10.0, 5.0]).show(ui, |ui| {
                     ui.label("Invoice No:");
-                    ui.text_edit_singleline(&mut parsed.invoice_number);
+                    ui.add(egui::TextEdit::singleline(&mut parsed.invoice_number).desired_width(170.0));
                     ui.label("Date:");
-                    ui.text_edit_singleline(&mut parsed.date);
+                    ui.add(egui::TextEdit::singleline(&mut parsed.date).desired_width(125.0));
                     ui.end_row();
                     ui.label("Party Name:");
-                    ui.text_edit_singleline(&mut parsed.party_name);
+                    ui.add(egui::TextEdit::singleline(&mut parsed.party_name).desired_width(220.0));
                     ui.label("Party GSTIN:");
-                    ui.text_edit_singleline(&mut parsed.party_gstin);
+                    ui.add(egui::TextEdit::singleline(&mut parsed.party_gstin).desired_width(185.0));
                     ui.end_row();
                     ui.label("Taxable (₹):");
                     ui.add(egui::DragValue::new(&mut parsed.taxable_value).speed(10.0));
@@ -6802,10 +6957,10 @@ impl TCraftApp {
                                 .spacing([10.0, 6.0])
                                 .show(ui, |ui| {
                                     ui.label("Admin Username:");
-                                    ui.text_edit_singleline(&mut self.setup_admin_username);
+                                    ui.add(egui::TextEdit::singleline(&mut self.setup_admin_username).desired_width(220.0));
                                     ui.end_row();
                                     ui.label("Display Name:");
-                                    ui.text_edit_singleline(&mut self.setup_admin_display);
+                                    ui.add(egui::TextEdit::singleline(&mut self.setup_admin_display).desired_width(220.0));
                                     ui.end_row();
                                     ui.label("Password:");
                                     ui.add(egui::TextEdit::singleline(&mut self.setup_admin_password).password(true));
@@ -6822,19 +6977,19 @@ impl TCraftApp {
                                 .spacing([10.0, 6.0])
                                 .show(ui, |ui| {
                                     ui.label("Company Name:");
-                                    ui.text_edit_singleline(&mut self.setup_company_name);
+                                    ui.add(egui::TextEdit::singleline(&mut self.setup_company_name).desired_width(240.0));
                                     ui.end_row();
                                     ui.label("GSTIN:");
-                                    ui.text_edit_singleline(&mut self.setup_gstin);
+                                    ui.add(egui::TextEdit::singleline(&mut self.setup_gstin).desired_width(195.0));
                                     ui.end_row();
                                     ui.label("State:");
-                                    ui.text_edit_singleline(&mut self.setup_state);
+                                    ui.add(egui::TextEdit::singleline(&mut self.setup_state).desired_width(200.0));
                                     ui.end_row();
                                     ui.label("State Code:");
-                                    ui.text_edit_singleline(&mut self.setup_state_code);
+                                    ui.add(egui::TextEdit::singleline(&mut self.setup_state_code).desired_width(110.0));
                                     ui.end_row();
                                     ui.label("FY Start (YYYY-MM-DD):");
-                                    ui.text_edit_singleline(&mut self.setup_fy_start);
+                                    ui.add(egui::TextEdit::singleline(&mut self.setup_fy_start).desired_width(130.0));
                                     ui.end_row();
                                 });
 
@@ -7527,7 +7682,7 @@ impl TCraftApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Company Name:");
-                    ui.text_edit_singleline(&mut self.new_comp_name);
+                    ui.add(egui::TextEdit::singleline(&mut self.new_comp_name).desired_width(240.0));
                 });
                 ui.horizontal(|ui| {
                     ui.label("State:");
@@ -7547,7 +7702,7 @@ impl TCraftApp {
                 });
                 ui.horizontal(|ui| {
                     ui.label("GSTIN:");
-                    ui.text_edit_singleline(&mut self.new_comp_gstin);
+                    ui.add(egui::TextEdit::singleline(&mut self.new_comp_gstin).desired_width(195.0));
                 });
                 ui.horizontal(|ui| {
                     if ui.button("Create Company").clicked() && !self.new_comp_name.trim().is_empty() {
@@ -7585,11 +7740,11 @@ impl TCraftApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Ledger Name:");
-                    ui.text_edit_singleline(&mut self.new_ledger_name);
+                    ui.add(egui::TextEdit::singleline(&mut self.new_ledger_name).desired_width(220.0));
                 });
                 ui.horizontal(|ui| {
                     ui.label("GSTIN:");
-                    ui.text_edit_singleline(&mut self.new_ledger_gstin);
+                    ui.add(egui::TextEdit::singleline(&mut self.new_ledger_gstin).desired_width(185.0));
                 });
                 ui.horizontal(|ui| {
                     if ui.button("Create & Select").clicked() && !self.new_ledger_name.trim().is_empty() {
@@ -7646,15 +7801,15 @@ impl TCraftApp {
                     ui.label(RichText::new("Record TDS / TCS Deduction (Sec 194C/194J/194H/206C)").strong().color(primary_col));
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Party:");
-                        ui.add(egui::TextEdit::singleline(&mut self.tds_party).desired_width(150.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.tds_party).desired_width(180.0));
                         ui.label("PAN:");
-                        ui.add(egui::TextEdit::singleline(&mut self.tds_pan).desired_width(100.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.tds_pan).desired_width(145.0));
                         ui.label("Section:");
-                        ui.add(egui::TextEdit::singleline(&mut self.tds_section).desired_width(70.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.tds_section).desired_width(95.0));
                         ui.label("Gross ₹:");
-                        ui.add(egui::TextEdit::singleline(&mut self.tds_gross).desired_width(90.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.tds_gross).desired_width(120.0));
                         ui.label("Rate%:");
-                        ui.add(egui::TextEdit::singleline(&mut self.tds_rate).desired_width(50.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.tds_rate).desired_width(75.0));
                         ui.checkbox(&mut self.tds_is_tcs, "TCS (instead of TDS)");
                         if ui.button("+ Add TDS/TCS Entry").clicked() {
                             let gross = self.tds_gross.trim().parse::<f64>().unwrap_or(0.0);
@@ -7763,7 +7918,7 @@ impl TCraftApp {
             2 => {
                 ui.horizontal(|ui| {
                     ui.label("Annual Interest Rate (% p.a.):");
-                    ui.add(egui::TextEdit::singleline(&mut self.interest_rate_pct).desired_width(60.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.interest_rate_pct).desired_width(85.0));
                 });
                 let rate = self.interest_rate_pct.trim().parse::<f64>().unwrap_or(18.0);
                 let comp = self.active_company().clone();
@@ -7849,7 +8004,7 @@ impl TCraftApp {
                             self.set_status(format!("Data Check: clean={} | repaired orphans={} | unbalanced={}", rep.is_clean, rep.orphan_entries_repaired, rep.unbalanced_vouchers.len()), !rep.is_clean);
                         }
                         ui.label("New FY Start:");
-                        ui.add(egui::TextEdit::singleline(&mut self.new_fy_date).desired_width(100.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_fy_date).desired_width(125.0));
                         if ui.button("📅 Split Company at New FY").clicked() {
                             let next_co = split_company_at_fy(self.active_company(), self.new_fy_date.trim());
                             let nid = next_co.id.clone();
@@ -7882,20 +8037,20 @@ impl TCraftApp {
                 egui::Frame::group(ui.style()).fill(card_bg).inner_margin(10.0).show(ui, |ui| {
                     ui.label(RichText::new("Book New Lorry Receipt (LR)").strong().color(primary_col));
                     egui::Grid::new("lr_form_grid").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {
-                        ui.label("LR Number:"); ui.text_edit_singleline(&mut self.lr_no);
-                        ui.label("Branch:"); ui.text_edit_singleline(&mut self.br_code);
+                        ui.label("LR Number:"); ui.add(egui::TextEdit::singleline(&mut self.lr_no).desired_width(150.0));
+                        ui.label("Branch:"); ui.add(egui::TextEdit::singleline(&mut self.br_code).desired_width(100.0));
                         ui.end_row();
-                        ui.label("Consignor:"); ui.text_edit_singleline(&mut self.lr_consignor);
-                        ui.label("Consignee:"); ui.text_edit_singleline(&mut self.lr_consignee);
+                        ui.label("Consignor:"); ui.add(egui::TextEdit::singleline(&mut self.lr_consignor).desired_width(200.0));
+                        ui.label("Consignee:"); ui.add(egui::TextEdit::singleline(&mut self.lr_consignee).desired_width(200.0));
                         ui.end_row();
-                        ui.label("From Station:"); ui.text_edit_singleline(&mut self.lr_from);
-                        ui.label("To Station:"); ui.text_edit_singleline(&mut self.lr_to);
+                        ui.label("From Station:"); ui.add(egui::TextEdit::singleline(&mut self.lr_from).desired_width(160.0));
+                        ui.label("To Station:"); ui.add(egui::TextEdit::singleline(&mut self.lr_to).desired_width(160.0));
                         ui.end_row();
-                        ui.label("Packages:"); ui.text_edit_singleline(&mut self.lr_pkgs);
-                        ui.label("Weight (kg):"); ui.text_edit_singleline(&mut self.lr_weight);
+                        ui.label("Packages:"); ui.add(egui::TextEdit::singleline(&mut self.lr_pkgs).desired_width(110.0));
+                        ui.label("Weight (kg):"); ui.add(egui::TextEdit::singleline(&mut self.lr_weight).desired_width(110.0));
                         ui.end_row();
-                        ui.label("Freight ₹:"); ui.text_edit_singleline(&mut self.lr_freight);
-                        ui.label("E-Way Bill #:"); ui.text_edit_singleline(&mut self.lr_ewb);
+                        ui.label("Freight ₹:"); ui.add(egui::TextEdit::singleline(&mut self.lr_freight).desired_width(120.0));
+                        ui.label("E-Way Bill #:"); ui.add(egui::TextEdit::singleline(&mut self.lr_ewb).desired_width(175.0));
                         ui.end_row();
                     });
                     if ui.button("+ Book LR").clicked() && !self.lr_no.trim().is_empty() {
@@ -7981,10 +8136,10 @@ impl TCraftApp {
                 egui::Frame::group(ui.style()).fill(card_bg).inner_margin(10.0).show(ui, |ui| {
                     ui.label(RichText::new("Dispatch Trip & Cost Tracking").strong().color(primary_col));
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("Trip #:"); ui.add(egui::TextEdit::singleline(&mut self.trip_no).desired_width(90.0));
-                        ui.label("Route:"); ui.add(egui::TextEdit::singleline(&mut self.trip_route).desired_width(150.0));
-                        ui.label("Hire ₹:"); ui.add(egui::TextEdit::singleline(&mut self.trip_hire).desired_width(80.0));
-                        ui.label("Diesel ₹:"); ui.add(egui::TextEdit::singleline(&mut self.trip_diesel).desired_width(80.0));
+                        ui.label("Trip #:"); ui.add(egui::TextEdit::singleline(&mut self.trip_no).desired_width(115.0));
+                        ui.label("Route:"); ui.add(egui::TextEdit::singleline(&mut self.trip_route).desired_width(180.0));
+                        ui.label("Hire ₹:"); ui.add(egui::TextEdit::singleline(&mut self.trip_hire).desired_width(110.0));
+                        ui.label("Diesel ₹:"); ui.add(egui::TextEdit::singleline(&mut self.trip_diesel).desired_width(110.0));
                         if ui.button("+ Create Trip").clicked() {
                             let lr_ids: Vec<String> = self.active_company().lorry_receipts.iter().map(|l| l.id.clone()).collect();
                             let entry = TripDispatch {
@@ -8018,9 +8173,9 @@ impl TCraftApp {
                     egui::Frame::group(cols[0].style()).fill(card_bg).inner_margin(10.0).show(&mut cols[0], |ui| {
                         ui.label(RichText::new("Branches").strong().color(primary_col));
                         ui.horizontal_wrapped(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut self.br_code).desired_width(60.0));
-                            ui.add(egui::TextEdit::singleline(&mut self.br_name).desired_width(120.0));
-                            ui.add(egui::TextEdit::singleline(&mut self.br_city).desired_width(100.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.br_code).desired_width(85.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.br_name).desired_width(160.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.br_city).desired_width(135.0));
                             if ui.button("+ Add Branch").clicked() {
                                 let entry = BranchOffice {
                                     id: format!("br_{}", chrono::Utc::now().timestamp_millis()),
@@ -8107,7 +8262,7 @@ impl TCraftApp {
                     ),
                 );
                 ui.label("Counted Cash:");
-                ui.add(egui::TextEdit::singleline(&mut self.pos_shift_counted).desired_width(80.0));
+                ui.add(egui::TextEdit::singleline(&mut self.pos_shift_counted).desired_width(115.0));
                 if ui.button("Close Shift").clicked() {
                     let counted: f64 = self.pos_shift_counted.trim().parse().unwrap_or(0.0);
                     if let Some(s) = self.ws.pos_shifts.iter_mut().find(|x| x.is_open) {
@@ -8122,7 +8277,7 @@ impl TCraftApp {
                 }
             } else {
                 ui.label("Opening Float ₹:");
-                ui.add(egui::TextEdit::singleline(&mut self.pos_shift_float).desired_width(80.0));
+                ui.add(egui::TextEdit::singleline(&mut self.pos_shift_float).desired_width(115.0));
                 if ui.button("▶ Open POS Shift").clicked() {
                     let float_amt: f64 = self.pos_shift_float.trim().parse().unwrap_or(0.0);
                     let shift = open_pos_shift(&cashier, float_amt);
@@ -8366,14 +8521,14 @@ impl TCraftApp {
                         .spacing([8.0, 4.0])
                         .show(ui, |ui| {
                             ui.label("Cash ₹:");
-                            ui.add(egui::TextEdit::singleline(&mut self.pos_tender_cash).desired_width(80.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.pos_tender_cash).desired_width(110.0));
                             ui.label("UPI ₹:");
-                            ui.add(egui::TextEdit::singleline(&mut self.pos_tender_upi).desired_width(80.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.pos_tender_upi).desired_width(110.0));
                             ui.end_row();
                             ui.label("Card ₹:");
-                            ui.add(egui::TextEdit::singleline(&mut self.pos_tender_card).desired_width(80.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.pos_tender_card).desired_width(110.0));
                             ui.label("Credit Note ₹:");
-                            ui.add(egui::TextEdit::singleline(&mut self.pos_tender_credit).desired_width(80.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.pos_tender_credit).desired_width(110.0));
                             ui.end_row();
                         });
 
@@ -8727,7 +8882,7 @@ impl TCraftApp {
                     if is_admin {
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Label:");
-                            ui.add(egui::TextEdit::singleline(&mut self.grant_label).desired_width(130.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.grant_label).desired_width(175.0));
                             egui::ComboBox::from_id_salt("grant_role_cb")
                                 .selected_text(self.grant_role.label())
                                 .show_ui(ui, |ui| {
@@ -8765,6 +8920,7 @@ impl TCraftApp {
                     }
 
                     let mut revoke_id: Option<String> = None;
+                    let mut delete_id: Option<String> = None;
                     let mut copy_url: Option<String> = None;
                     let mut copy_tok: Option<String> = None;
                     let mut open_url: Option<String> = None;
@@ -8800,12 +8956,12 @@ impl TCraftApp {
                                         egui::TextEdit::singleline(&mut tok_display)
                                             .password(true)
                                             .font(egui::TextStyle::Monospace)
-                                            .desired_width(210.0),
+                                            .desired_width(250.0),
                                     );
                                     if ui.small_button("📋 Copy Token").clicked() {
                                         copy_tok = Some(g.token.clone());
                                     }
-                                    if !self.api_server_url.is_empty() {
+                                    if g.active && !self.api_server_url.is_empty() {
                                         if ui.small_button("📋 Copy Report URL").clicked() {
                                             copy_url = Some(format!("{}/reports?token={}", self.api_server_url, g.token));
                                         }
@@ -8815,6 +8971,9 @@ impl TCraftApp {
                                     }
                                     if is_admin && g.active && ui.small_button("Revoke").clicked() {
                                         revoke_id = Some(g.id.clone());
+                                    }
+                                    if is_admin && !g.active && ui.small_button("🗑 Delete").clicked() {
+                                        delete_id = Some(g.id.clone());
                                     }
                                 });
                             });
@@ -8839,6 +8998,12 @@ impl TCraftApp {
                             g.active = false;
                         }
                         self.persist();
+                        self.set_status("Revoked access token (click Delete to remove)", false);
+                    }
+                    if let Some(id) = delete_id {
+                        self.ws.remote_grants.retain(|x| x.id != id);
+                        self.persist();
+                        self.set_status("Deleted revoked access token", false);
                     }
 
                     ui.add_space(10.0);
@@ -8853,13 +9018,13 @@ impl TCraftApp {
                         .spacing([10.0, 5.0])
                         .show(ui, |ui| {
                             ui.label("Default Country Code:");
-                            ui.add(egui::TextEdit::singleline(&mut self.ws.whatsapp.default_country_code).desired_width(80.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.ws.whatsapp.default_country_code).desired_width(100.0));
                             ui.end_row();
                             ui.label("Test Phone:");
                             ui.add(egui::TextEdit::singleline(&mut self.wa_phone).desired_width(140.0));
                             ui.end_row();
                             ui.label("Cloud API Phone ID (opt):");
-                            ui.text_edit_singleline(&mut self.ws.whatsapp.cloud_api_phone_id);
+                            ui.add(egui::TextEdit::singleline(&mut self.ws.whatsapp.cloud_api_phone_id).desired_width(240.0));
                             ui.end_row();
                             ui.label("Cloud API Token (opt):");
                             ui.add(egui::TextEdit::singleline(&mut self.ws.whatsapp.cloud_api_token).password(true));

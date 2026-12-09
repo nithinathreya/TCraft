@@ -176,6 +176,57 @@ impl TextBoxAlign {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiSizePreset {
+    Compact,
+    Standard,
+    Comfortable,
+    Large,
+    ExtraLarge,
+}
+
+impl UiSizePreset {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Compact,
+            Self::Standard,
+            Self::Comfortable,
+            Self::Large,
+            Self::ExtraLarge,
+        ]
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Compact => "Compact (12px / 85%)",
+            Self::Standard => "Standard (13.5px / 100%)",
+            Self::Comfortable => "Comfortable (15px / 112%)",
+            Self::Large => "Large (17px / 125%)",
+            Self::ExtraLarge => "Extra Large (19px / 140%)",
+        }
+    }
+
+    pub fn font_scale(&self) -> f32 {
+        match self {
+            Self::Compact => 0.89,
+            Self::Standard => 1.0,
+            Self::Comfortable => 1.11,
+            Self::Large => 1.26,
+            Self::ExtraLarge => 1.41,
+        }
+    }
+
+    pub fn content_scale(&self) -> f32 {
+        match self {
+            Self::Compact => 0.85,
+            Self::Standard => 1.0,
+            Self::Comfortable => 1.12,
+            Self::Large => 1.25,
+            Self::ExtraLarge => 1.40,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
@@ -188,6 +239,7 @@ pub struct ThemeConfig {
     pub border_color: [u8; 3],
     pub corner_radius: f32,
     pub font_scale: f32,
+    pub content_scale: f32,
     pub compact_mode: bool,
     pub font_family: crate::font_engine::FontFamilyChoice,
     pub custom_font_path: String,
@@ -218,6 +270,20 @@ impl ThemeConfig {
         cfg
     }
 
+    pub fn body_font_px(&self) -> f32 {
+        (13.5 * self.font_scale.clamp(0.75, 1.60)).round()
+    }
+
+    pub fn set_body_font_px(&mut self, px: f32) {
+        self.font_scale = (px / 13.5).clamp(0.75, 1.60);
+    }
+
+    pub fn apply_ui_size_preset(&mut self, size_preset: UiSizePreset) {
+        self.font_scale = size_preset.font_scale();
+        self.content_scale = size_preset.content_scale();
+        self.compact_mode = matches!(size_preset, UiSizePreset::Compact);
+    }
+
     pub fn from_preset(preset: ThemePreset) -> Self {
         match preset {
             ThemePreset::TCraftClassic => Self {
@@ -230,6 +296,7 @@ impl ThemeConfig {
                 border_color: [222, 228, 236],
                 corner_radius: 4.0,
                 font_scale: 1.0,
+                content_scale: 1.0,
                 compact_mode: false,
                 shortcut_bar_position: SidebarPosition::Right,
                 top_bar_position: TopBarPosition::Top,
@@ -264,6 +331,7 @@ impl ThemeConfig {
                 border_color: [229, 231, 235],
                 corner_radius: 8.0,
                 font_scale: 1.02,
+                content_scale: 1.0,
                 compact_mode: false,
                 shortcut_bar_position: SidebarPosition::Left,
                 top_bar_position: TopBarPosition::Top,
@@ -298,6 +366,7 @@ impl ThemeConfig {
                 border_color: [220, 227, 236],
                 corner_radius: 6.0,
                 font_scale: 1.0,
+                content_scale: 1.0,
                 compact_mode: false,
                 shortcut_bar_position: SidebarPosition::Left,
                 top_bar_position: TopBarPosition::Top,
@@ -332,6 +401,7 @@ impl ThemeConfig {
                 border_color: [212, 215, 220],
                 corner_radius: 6.0,
                 font_scale: 1.0,
+                content_scale: 1.0,
                 compact_mode: false,
                 shortcut_bar_position: SidebarPosition::Left,
                 top_bar_position: TopBarPosition::Top,
@@ -366,6 +436,7 @@ impl ThemeConfig {
                 border_color: [222, 226, 230],
                 corner_radius: 4.0,
                 font_scale: 1.0,
+                content_scale: 1.0,
                 compact_mode: false,
                 shortcut_bar_position: SidebarPosition::Top,
                 top_bar_position: TopBarPosition::Top,
@@ -475,19 +546,26 @@ pub fn apply_theme_to_egui(ctx: &Context, cfg: &ThemeConfig) {
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
-    let input_h = cfg.input_height.clamp(20.0, 42.0);
-    let input_w = cfg.input_width.clamp(120.0, 420.0);
-    let btn_pad_y = ((cfg.button_height.clamp(20.0, 42.0) - 16.0) * 0.5).clamp(2.0, 12.0);
-    style.spacing.interact_size = egui::vec2(40.0, input_h);
+    let fscale = cfg.font_scale.clamp(0.75, 1.60);
+    let body_px = 13.5 * fscale;
+    let min_ctrl_h = body_px + 10.0;
+    let cscale = cfg.content_scale.clamp(0.75, 1.50);
+    let input_h = (cfg.input_height * cscale).max(min_ctrl_h).clamp(22.0, 58.0);
+    let input_w = (cfg.input_width * cscale).clamp(120.0, 540.0);
+    let btn_h = (cfg.button_height * cscale).max(min_ctrl_h).clamp(22.0, 58.0);
+    let btn_pad_y = ((btn_h - body_px) * 0.45).clamp(3.0, 14.0);
+    style.spacing.interact_size = egui::vec2((40.0 * cscale).clamp(30.0, 64.0), input_h);
     style.spacing.text_edit_width = input_w;
     if cfg.compact_mode {
-        style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-        style.spacing.button_padding = egui::vec2(7.0, btn_pad_y.min(4.0));
+        style.spacing.item_spacing = egui::vec2(6.0 * cscale, 4.0 * cscale);
+        style.spacing.button_padding = egui::vec2(8.0 * cscale, btn_pad_y.min(5.0));
+        style.spacing.window_margin = egui::Margin::same(8.0 * cscale);
     } else {
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(10.0, btn_pad_y);
+        style.spacing.item_spacing = egui::vec2(8.0 * cscale, 6.0 * cscale);
+        style.spacing.button_padding = egui::vec2(10.0 * cscale, btn_pad_y);
+        style.spacing.window_margin = egui::Margin::same(10.0 * cscale);
     }
-    let scale = cfg.font_scale.clamp(0.85, 1.3);
+    let scale = fscale;
     for (text_style, font_id) in style.text_styles.iter_mut() {
         let base = match text_style {
             egui::TextStyle::Small => 10.5,

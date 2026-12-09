@@ -1,6 +1,6 @@
 [package]
 name = "tcraft"
-version = "0.0.7-alpha"
+version = "0.0.8-alpha"
 edition = "2021"
 description = "Cross-platform (macOS & Linux) TCraft GST-compliant accounting, inventory, banking, UPI QR, and PDF invoicing desktop app in Rust"
 

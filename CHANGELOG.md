@@ -2,6 +2,24 @@
 
 All notable changes to **TCraft** are documented in this file.
 
+## [0.0.8-alpha] - 2026-12-09
+
+### Added
+- **Font Size & Content / UI Size Engine (`theme_engine.rs`, `ui_engine.rs`, `ui.rs`)**: Added independent **Font Size** (`10px–22px` / `0.75x–1.60x`) and **Content / UI Size** (`0.75x–1.50x`) scaling, `UiSizePreset` (`Compact`, `Standard`, `Comfortable`, `Large`, `ExtraLarge`), quick top-bar **🎨 Theme** size controls, and automatic control-height clamping so text never clips at large sizes.
+- **Expanded MCP Server (`mcp.rs`)**: Expanded from 12 to **24 tools** including `search_hsn_sac`, `pos_lookup_barcode`, `create_pos_sale`, `list_ledgers_and_stock`, `evaluate_calculator`, `get_bill_aging`, `export_ledgers_xml`, `build_whatsapp_invoice_share`, `get_ui_settings`, `update_ui_settings`, `get_lan_status`, and `audit_ui_layout`.
+- **Employee Onboarding View Modal (`ui.rs`)**: Added a **👁 View** button on every enrolled employee row in Payroll to inspect all onboarded statutory, banking, and salary details (`PAN`, `UAN`, `ESI Number`, `Bank Account`, `IFSC`, `Basic`, `HRA`, `Conveyance`, `EPF`, `ESIC`, `PT`, `TDS`).
+- **Bill-Wise Outstanding & Aging Sample Data (`sample_data.rs`, `bill_allocation.rs`)**: Seeded sample `NewRef` and `AgstRef` allocations across default Sales/Purchase/Receipt vouchers so Bills Receivable (`₹ 89,390.00`) and Bills Payable (`₹ 122,720.00`) populate out of the box, with aging bucket tests.
+- **macOS x86_64 (Intel) Support (`.github/workflows/release.yml`)**: Added `x86_64-apple-darwin` release `.dmg` builds alongside `aarch64-apple-darwin` (Apple Silicon), Windows `x86_64`, and Linux `x86_64`.
+
+### Fixed & Changed
+- **Scrollable & Scaled Shortcut Sidebar (`ui.rs`)**: Wrapped the Left/Right shortcut bar in `ScrollArea::vertical()` and scaled its width dynamically with UI/Font size.
+- **Startup Textbox Sizing Glitch (`main.rs`, `ui_engine.rs`, `ui.rs`)**: Applied fonts and theme spacing before frame 1 inside `eframe::run_native` setup and replaced all bare `text_edit_singleline` fields with content-appropriate `sized_textbox` / `desired_width` widths (including Bank Account and Employee Payroll forms).
+- **WhatsApp PDF Sharing (`whatsapp_share.rs`, `ui.rs`)**: Stopped opening Finder over WhatsApp; now exports the PDF (auto-creating missing folders), copies the `.pdf` file to the macOS clipboard (`Cmd+V` in chat), and launches WhatsApp Desktop (`whatsapp://`) or `wa.me` directly.
+- **Revoked Token Cleanup (`ui.rs`)**: Added a **🗑 Delete** button for revoked Remote Access tokens.
+- **Verification**: Expanded automated test suite to **50 passing tests** with **zero crate compiler warnings**.
+
+---
+
 ## [0.0.7-alpha] - 2026-12-08
 
 ### Added

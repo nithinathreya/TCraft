@@ -428,9 +428,21 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "TCraft",
         native_options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            let mut app = TCraftApp::new(ws);
+            let custom = if app.ws.theme.custom_font_path.trim().is_empty() {
+                None
+            } else {
+                Some(app.ws.theme.custom_font_path.as_str())
+            };
+            if font_engine::apply_font_to_egui(&cc.egui_ctx, app.ws.theme.font_family, custom).is_ok() {
+                app.font_initialized = true;
+                app.applied_font_choice = app.ws.theme.font_family;
+                app.applied_custom_font_path = app.ws.theme.custom_font_path.clone();
+            }
+            theme_engine::apply_theme_to_egui(&cc.egui_ctx, &app.ws.theme);
             Ok(Box::new(EframeApp {
-                inner: TCraftApp::new(ws),
+                inner: app,
                 screenshot_path,
                 frame_count: 0,
                 screenshot_requested: false,

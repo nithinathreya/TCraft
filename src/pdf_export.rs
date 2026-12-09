@@ -644,6 +644,11 @@ pub fn export_invoice_pdf(
     draw_text(&mut s, "F2", 8.5, 440.0, 68.0, "Authorised Signatory");
 
     let pdf_bytes = builder.build_single_page(&s, qr_obj_id);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create PDF folder: {}", e))?;
+        }
+    }
     let mut f = File::create(path).map_err(|e| format!("Failed to create PDF: {}", e))?;
     f.write_all(&pdf_bytes)
         .map_err(|e| format!("Failed to write PDF: {}", e))?;
@@ -916,6 +921,11 @@ fn export_tally_style_invoice_pdf(
     }
 
     let pdf_bytes = builder.build_single_page(&s, qr_obj_id);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create PDF folder: {}", e))?;
+        }
+    }
     let mut f = File::create(path).map_err(|e| format!("Failed to create PDF: {}", e))?;
     f.write_all(&pdf_bytes)
         .map_err(|e| format!("Failed to write PDF: {}", e))?;

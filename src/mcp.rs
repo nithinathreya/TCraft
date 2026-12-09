@@ -1,15 +1,23 @@
 use crate::accounting::compute_financials;
 use crate::api_server::{spawn_api_server_thread, ApiServerHandle};
 use crate::audit::{run_indian_audit, AuditPeriodKind};
+use crate::bill_allocation::{get_payables_ageing_report, get_receivables_ageing_report};
+use crate::calculator::evaluate_accounting_expr;
 use crate::excel_export::export_invoices_to_excel;
 use crate::gst::{compute_gstr1, compute_gstr3b, compute_line_gst, is_inter_state, round2, state_name_from_code};
+use crate::hsn_sac::search_hsn_sac;
+use crate::lan_sync::list_local_lan_ips;
 use crate::models::{
     DrCr, Employee, InvoiceTemplate, Voucher, VoucherItemLine, VoucherLedgerEntry, VoucherMode,
     VoucherType,
 };
 use crate::pdf_export::export_invoice_pdf;
+use crate::pos::{lookup_stock_item_by_barcode, post_pos_sale_voucher, PosCartLine, PosTender};
 use crate::sample_data::{load_workspace, save_workspace};
 use crate::sqlite_store::sqlite_db_path;
+use crate::theme_engine::UiSizePreset;
+use crate::whatsapp_share::{build_whatsapp_invoice_text, build_whatsapp_wa_me_url};
+use crate::xml_exchange::export_ledgers_to_xml;
 use axum::{routing::{get, post}, Json, Router};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -46,6 +54,9 @@ pub fn spawn_mcp_server_thread(port: u16) -> Result<McpServerHandle, String> {
     let addr = format!("127.0.0.1:{}", port);
     let std_listener = std::net::TcpListener::bind(&addr)
         .map_err(|e| format!("Failed to bind MCP server on {}: {}", addr, e))?;
+    let bound_addr = std_listener
+        .local_addr()
+        .map_err(|e| format!("Failed to inspect MCP listener address: {}", e))?;
     std_listener
         .set_nonblocking(true)
         .map_err(|e| format!("Failed to configure MCP listener {}: {}", addr, e))?;
@@ -91,7 +102,7 @@ pub fn spawn_mcp_server_thread(port: u16) -> Result<McpServerHandle, String> {
     });
 
     Ok(McpServerHandle {
-        url: format!("http://{}", addr),
+        url: format!("http://{}", bound_addr),
         shutdown_tx: Some(shutdown_tx),
         join_handle: Some(join_handle),
     })
@@ -287,6 +298,116 @@ pub fn mcp_tools_schema() -> Vec<Value> {
             "name": "stop_webhook_server",
             "description": "Gracefully stop the running Axum JSON API & PrimeBanking Webhook server.",
             "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "search_hsn_sac",
+            "description": "Search the 22,616-code Indian GST HSN/SAC master directory by code or description.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer" }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
+            "name": "pos_lookup_barcode",
+            "description": "Lookup a Stock Item in the active company by barcode, SKU/ID, or item name.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "query": { "type": "string" } },
+                "required": ["query"]
+            }
+        }),
+        json!({
+            "name": "create_pos_sale",
+            "description": "Post a POS Sale voucher with optional barcode/item lookup, qty, rate, and Cash/UPI/Card tender.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "item_query": { "type": "string" },
+                    "qty": { "type": "number" },
+                    "rate": { "type": "number" },
+                    "tender_mode": { "type": "string", "enum": ["cash", "upi", "card"] },
+                    "party_name": { "type": "string" }
+                },
+                "required": ["qty"]
+            }
+        }),
+        json!({
+            "name": "list_ledgers_and_stock",
+            "description": "List ledgers and stock items (with HSN/SAC, barcode, GST %, closing qty) in the active company.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "evaluate_calculator",
+            "description": "Evaluate an accounting/percentage expression (e.g. '50000 + 18%').",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "expression": { "type": "string" } },
+                "required": ["expression"]
+            }
+        }),
+        json!({
+            "name": "get_bill_aging",
+            "description": "Compute bill-wise Receivables and Payables aging buckets (0-30, 31-60, 61-90, >90 days).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "as_of_date": { "type": "string" } }
+            }
+        }),
+        json!({
+            "name": "export_ledgers_xml",
+            "description": "Export company ledgers in TCraft XML envelope format.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "build_whatsapp_invoice_share",
+            "description": "Build a formatted WhatsApp invoice message and wa.me share URL for a voucher.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "voucher_number": { "type": "string" },
+                    "phone": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_ui_settings",
+            "description": "Get current Theme, Font Family, Font Size (px/scale), and Content/UI Size settings.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "update_ui_settings",
+            "description": "Update Font Size (font_size_px or font_scale), Content/UI Size (content_scale), size_preset (compact/standard/comfortable/large/extra_large), dark_mode, or compact_mode.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "font_size_px": { "type": "number" },
+                    "font_scale": { "type": "number" },
+                    "content_scale": { "type": "number" },
+                    "size_preset": { "type": "string", "enum": ["compact", "standard", "comfortable", "large", "extra_large"] },
+                    "dark_mode": { "type": "boolean" },
+                    "compact_mode": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_lan_status",
+            "description": "List detected local LAN IPv4 interfaces and active Remote Access grant count.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "audit_ui_layout",
+            "description": "Audit all UI spacing, typography, control heights, card margins, and modal bounds against viewport dimensions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "viewport_width": { "type": "number" },
+                    "viewport_height": { "type": "number" }
+                }
+            }
         }),
     ]
 }
@@ -669,7 +790,8 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                 .companies
                 .iter()
                 .find(|c| c.id == ws.active_company_id)
-                .unwrap_or(&ws.companies[0]);
+                .or_else(|| ws.companies.first())
+                .ok_or("No company configured")?;
             let rep = run_indian_audit(comp, p, fy);
             serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())
         }
@@ -678,7 +800,8 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                 .companies
                 .iter()
                 .find(|c| c.id == ws.active_company_id)
-                .unwrap_or(&ws.companies[0]);
+                .or_else(|| ws.companies.first())
+                .ok_or("No company configured")?;
             let port = args
                 .get("port")
                 .and_then(|v| v.as_u64())
@@ -703,6 +826,280 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
             } else {
                 Ok("Axum JSON API & Webhook server is not currently running".to_string())
             }
+        }
+        "search_hsn_sac" => {
+            let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20).min(100) as usize;
+            let matches = search_hsn_sac(q);
+            let total = matches.len();
+            let rows: Vec<Value> = matches
+                .into_iter()
+                .take(limit)
+                .map(|e| {
+                    json!({
+                        "code": e.code,
+                        "type": if e.is_service { "SAC" } else { "HSN" },
+                        "description": e.description,
+                        "gst_rate": e.gst_rate,
+                        "unit": e.unit,
+                    })
+                })
+                .collect();
+            serde_json::to_string_pretty(&json!({ "total_matches": total, "results": rows }))
+                .map_err(|e| e.to_string())
+        }
+        "pos_lookup_barcode" => {
+            let q = args.get("query").and_then(|v| v.as_str()).ok_or("Missing query")?;
+            let comp = ws
+                .companies
+                .iter()
+                .find(|c| c.id == ws.active_company_id)
+                .or_else(|| ws.companies.first())
+                .ok_or("No company configured")?;
+            let item = lookup_stock_item_by_barcode(comp, q)
+                .ok_or_else(|| format!("No stock item matched barcode/query '{}'", q))?;
+            serde_json::to_string_pretty(&json!({
+                "id": item.id,
+                "name": item.name,
+                "barcode": item.barcode,
+                "hsn_sac": item.hsn_sac,
+                "unit": item.unit,
+                "gst_rate": item.gst_rate,
+                "opening_rate": item.opening_rate,
+                "opening_qty": item.opening_qty,
+            }))
+            .map_err(|e| e.to_string())
+        }
+        "create_pos_sale" => {
+            let qty = args.get("qty").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            if !qty.is_finite() || qty <= 0.0 {
+                return Err("qty must be positive".into());
+            }
+            let item_query = args.get("item_query").and_then(|v| v.as_str()).unwrap_or("");
+            let tender_mode = args.get("tender_mode").and_then(|v| v.as_str()).unwrap_or("cash");
+            let party_name = args.get("party_name").and_then(|v| v.as_str()).unwrap_or("Walk-in Customer");
+            let active_id = ws.active_company_id.clone();
+            let comp = ws
+                .companies
+                .iter_mut()
+                .find(|c| c.id == active_id)
+                .ok_or("No active company")?;
+            let matched = if !item_query.is_empty() {
+                lookup_stock_item_by_barcode(comp, item_query).cloned()
+            } else {
+                comp.stock_items.first().cloned()
+            };
+            let (item_id, item_name, hsn_sac, unit, default_rate, gst_rate) = if let Some(it) = matched {
+                (it.id, it.name, it.hsn_sac, it.unit, it.opening_rate.max(100.0), it.gst_rate)
+            } else {
+                ("pos_item".into(), "POS Item".into(), "8471".into(), "NOS".into(), 100.0, 18.0)
+            };
+            let rate = args.get("rate").and_then(|v| v.as_f64()).unwrap_or(default_rate);
+            let lines = vec![PosCartLine {
+                item_id,
+                item_name,
+                hsn_sac,
+                unit,
+                qty,
+                rate,
+                discount_pct: 0.0,
+                gst_rate,
+            }];
+            let tot = crate::pos::compute_pos_cart_totals(&lines, false);
+            let mut tender = PosTender::default();
+            match tender_mode {
+                "upi" => tender.upi_amount = tot.grand_total,
+                "card" => tender.card_amount = tot.grand_total,
+                _ => tender.cash_amount = tot.grand_total,
+            }
+            let party_id = comp
+                .ledgers
+                .iter()
+                .find(|l| l.name.eq_ignore_ascii_case("Cash") || l.group == "Cash-in-Hand")
+                .map(|l| l.id.clone())
+                .unwrap_or_else(|| "l_cash".into());
+            let (v, change) = post_pos_sale_voucher(
+                comp,
+                &lines,
+                &party_id,
+                party_name,
+                &tender,
+                false,
+                "mcp_cashier",
+                None,
+            )?;
+            save_workspace(&ws)?;
+            Ok(format!("Created POS invoice {} (Total: INR {:.2}, Change: INR {:.2}, Mode: {})", v.voucher_number, tot.grand_total, change, tender_mode))
+        }
+        "list_ledgers_and_stock" => {
+            let comp = ws
+                .companies
+                .iter()
+                .find(|c| c.id == ws.active_company_id)
+                .or_else(|| ws.companies.first())
+                .ok_or("No company configured")?;
+            let ledgers: Vec<Value> = comp
+                .ledgers
+                .iter()
+                .map(|l| json!({ "id": l.id, "name": l.name, "group": l.group, "gstin": l.gstin }))
+                .collect();
+            let stock: Vec<Value> = comp
+                .stock_items
+                .iter()
+                .map(|s| json!({ "id": s.id, "name": s.name, "barcode": s.barcode, "hsn_sac": s.hsn_sac, "gst_rate": s.gst_rate, "rate": s.opening_rate }))
+                .collect();
+            serde_json::to_string_pretty(&json!({ "ledgers": ledgers, "stock_items": stock }))
+                .map_err(|e| e.to_string())
+        }
+        "evaluate_calculator" => {
+            let expr = args.get("expression").and_then(|v| v.as_str()).ok_or("Missing expression")?;
+            let val = evaluate_accounting_expr(expr)?;
+            Ok(format!("{} = {:.2}", expr.trim(), val))
+        }
+        "get_bill_aging" => {
+            let as_of = args.get("as_of_date").and_then(|v| v.as_str()).unwrap_or("2026-12-09");
+            let comp = ws
+                .companies
+                .iter()
+                .find(|c| c.id == ws.active_company_id)
+                .or_else(|| ws.companies.first())
+                .ok_or("No company configured")?;
+            let recv = get_receivables_ageing_report(comp, as_of);
+            let pay = get_payables_ageing_report(comp, as_of);
+            serde_json::to_string_pretty(&json!({ "receivables": recv, "payables": pay }))
+                .map_err(|e| e.to_string())
+        }
+        "export_ledgers_xml" => {
+            let comp = ws
+                .companies
+                .iter()
+                .find(|c| c.id == ws.active_company_id)
+                .or_else(|| ws.companies.first())
+                .ok_or("No company configured")?;
+            Ok(export_ledgers_to_xml(comp))
+        }
+        "build_whatsapp_invoice_share" => {
+            let vno = args.get("voucher_number").and_then(|v| v.as_str()).unwrap_or("");
+            let phone = args.get("phone").and_then(|v| v.as_str()).unwrap_or("");
+            let comp = ws
+                .companies
+                .iter()
+                .find(|c| c.id == ws.active_company_id)
+                .or_else(|| ws.companies.first())
+                .ok_or("No company configured")?;
+            let v = comp
+                .vouchers
+                .iter()
+                .find(|x| vno.is_empty() || x.voucher_number == vno)
+                .ok_or("Voucher not found")?;
+            let text = build_whatsapp_invoice_text(comp, v);
+            let url = build_whatsapp_wa_me_url(phone, &ws.whatsapp.default_country_code, &text);
+            serde_json::to_string_pretty(&json!({ "voucher": v.voucher_number, "message": text, "wa_me_url": url }))
+                .map_err(|e| e.to_string())
+        }
+        "get_ui_settings" => {
+            let t = &ws.theme;
+            serde_json::to_string_pretty(&json!({
+                "preset": t.preset.label(),
+                "dark_mode": t.dark_mode,
+                "compact_mode": t.compact_mode,
+                "font_family": format!("{:?}", t.font_family),
+                "font_scale": t.font_scale,
+                "font_size_px": t.body_font_px(),
+                "content_scale": t.content_scale,
+                "input_height": t.input_height,
+                "input_width": t.input_width,
+                "button_height": t.button_height,
+            }))
+            .map_err(|e| e.to_string())
+        }
+        "update_ui_settings" => {
+            if let Some(p) = args.get("size_preset").and_then(|v| v.as_str()) {
+                let preset = match p {
+                    "compact" => UiSizePreset::Compact,
+                    "comfortable" => UiSizePreset::Comfortable,
+                    "large" => UiSizePreset::Large,
+                    "extra_large" => UiSizePreset::ExtraLarge,
+                    _ => UiSizePreset::Standard,
+                };
+                ws.theme.apply_ui_size_preset(preset);
+            }
+            if let Some(px) = args.get("font_size_px").and_then(|v| v.as_f64()) {
+                ws.theme.set_body_font_px(px as f32);
+            }
+            if let Some(fs) = args.get("font_scale").and_then(|v| v.as_f64()) {
+                ws.theme.font_scale = (fs as f32).clamp(0.75, 1.60);
+            }
+            if let Some(cs) = args.get("content_scale").and_then(|v| v.as_f64()) {
+                ws.theme.content_scale = (cs as f32).clamp(0.75, 1.50);
+            }
+            if let Some(dm) = args.get("dark_mode").and_then(|v| v.as_bool()) {
+                ws.theme.dark_mode = dm;
+            }
+            if let Some(cm) = args.get("compact_mode").and_then(|v| v.as_bool()) {
+                ws.theme.compact_mode = cm;
+            }
+            save_workspace(&ws)?;
+            serde_json::to_string_pretty(&json!({
+                "status": "updated",
+                "font_size_px": ws.theme.body_font_px(),
+                "font_scale": ws.theme.font_scale,
+                "content_scale": ws.theme.content_scale,
+                "dark_mode": ws.theme.dark_mode,
+                "compact_mode": ws.theme.compact_mode,
+            }))
+            .map_err(|e| e.to_string())
+        }
+        "get_lan_status" => {
+            let ips: Vec<Value> = list_local_lan_ips()
+                .into_iter()
+                .map(|(iface, ip)| json!({ "interface": iface, "ip": ip }))
+                .collect();
+            let active_grants = ws.remote_grants.iter().filter(|g| g.active).count();
+            serde_json::to_string_pretty(&json!({
+                "lan_bind_all_interfaces": ws.lan_bind_all_interfaces,
+                "active_grants": active_grants,
+                "local_ips": ips,
+            }))
+            .map_err(|e| e.to_string())
+        }
+        "audit_ui_layout" => {
+            let vw = args.get("viewport_width").and_then(|v| v.as_f64()).unwrap_or(1360.0) as f32;
+            let vh = args.get("viewport_height").and_then(|v| v.as_f64()).unwrap_or(860.0) as f32;
+            let pal = crate::ui_engine::UiPalette::from_theme(&ws.theme, egui::Color32::BLACK);
+            let mut warnings: Vec<String> = Vec::new();
+            if pal.input_height < pal.body_font_size + 8.0 {
+                warnings.push(format!("input_height ({:.1}) too tight for font ({:.1})", pal.input_height, pal.body_font_size));
+            }
+            if pal.button_height < pal.body_font_size + 8.0 {
+                warnings.push(format!("button_height ({:.1}) too tight for font ({:.1})", pal.button_height, pal.body_font_size));
+            }
+            if pal.card_margin < 6.0 {
+                warnings.push(format!("card_margin ({:.1}) < 6px", pal.card_margin));
+            }
+            if pal.grid_spacing[0] < 6.0 || pal.grid_spacing[1] < 3.0 {
+                warnings.push(format!("grid_spacing ({:?}) too tight", pal.grid_spacing));
+            }
+            let modal_max_w = (vw - 48.0).max(320.0);
+            let modal_max_h = (vh - 140.0).max(220.0);
+            serde_json::to_string_pretty(&json!({
+                "passed": warnings.is_empty(),
+                "warnings": warnings,
+                "viewport": { "width": vw, "height": vh },
+                "resolved_metrics": {
+                    "body_font_size": pal.body_font_size,
+                    "heading_font_size": pal.heading_font_size,
+                    "font_scale": pal.font_scale,
+                    "content_scale": pal.content_scale,
+                    "input_height": pal.input_height,
+                    "input_width": pal.input_width,
+                    "button_height": pal.button_height,
+                    "card_margin": pal.card_margin,
+                    "grid_spacing": pal.grid_spacing,
+                    "modal_safe_bounds": [modal_max_w, modal_max_h],
+                }
+            }))
+            .map_err(|e| e.to_string())
         }
         _ => Err(format!("Unknown tool: {}", name)),
     }
@@ -739,6 +1136,114 @@ mod tests {
             join_handle: Some(jh),
         };
         assert_eq!(handle.url, "http://127.0.0.1:8788");
+        handle.stop();
+    }
+
+    #[tokio::test]
+    async fn test_live_mcp_server_exercises_all_features() {
+        let handle = spawn_mcp_server_thread(0).expect("start live MCP server");
+        let base = handle.url.clone();
+        let client = reqwest::Client::new();
+
+        // 1. Health & Initialize & tools/list
+        let health = client.get(format!("{}/mcp/health", base)).send().await.unwrap();
+        assert_eq!(health.status().as_u16(), 200);
+
+        let list_resp: Value = client
+            .post(format!("{}/mcp", base))
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let tools = list_resp["result"]["tools"].as_array().unwrap();
+        assert!(tools.len() >= 23, "Expected >=23 MCP tools, got {}", tools.len());
+
+        // Helper closure to invoke an MCP tool over HTTP
+        let call_tool = |name: &str, args: Value| {
+            let client = client.clone();
+            let url = format!("{}/mcp", base);
+            let name = name.to_string();
+            async move {
+                let resp: Value = client
+                    .post(&url)
+                    .json(&json!({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": { "name": name, "arguments": args }
+                    }))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                assert!(
+                    !resp["result"]["isError"].as_bool().unwrap_or(false),
+                    "Tool '{}' returned error: {}",
+                    name,
+                    resp
+                );
+                resp["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            }
+        };
+
+        assert!(call_tool("list_companies", json!({})).await.contains("gstin"));
+        assert!(call_tool("get_financial_summary", json!({})).await.contains("sales_total"));
+        assert!(call_tool("get_gst_returns", json!({})).await.contains("gstr3b"));
+        assert!(!call_tool("list_vouchers", json!({})).await.is_empty());
+        assert!(call_tool("list_ledgers_and_stock", json!({})).await.contains("stock_items"));
+
+        let hsn = call_tool("search_hsn_sac", json!({ "query": "01011010", "limit": 5 })).await;
+        assert!(hsn.contains("HORSES"));
+        let sac = call_tool("search_hsn_sac", json!({ "query": "996541", "limit": 5 })).await;
+        assert!(sac.contains("Multimodal Transport"));
+
+        let calc = call_tool("evaluate_calculator", json!({ "expression": "50000 + 18%" })).await;
+        assert!(calc.contains("59000.00"));
+
+        assert!(call_tool("get_bill_aging", json!({})).await.contains("receivables"));
+        assert!(call_tool("export_ledgers_xml", json!({})).await.contains("<TCRAFT_ENVELOPE>"));
+        assert!(call_tool("build_whatsapp_invoice_share", json!({ "phone": "9876543210" }))
+            .await
+            .contains("https://wa.me/"));
+        assert!(call_tool("prepare_audit_report", json!({ "period": "yearly" }))
+            .await
+            .contains("checks"));
+        assert!(call_tool("get_lan_status", json!({})).await.contains("local_ips"));
+
+        let ui_before: Value = serde_json::from_str(&call_tool("get_ui_settings", json!({})).await).unwrap();
+        assert!(ui_before.get("font_size_px").is_some());
+        assert!(ui_before.get("content_scale").is_some());
+
+        let layout_audit: Value = serde_json::from_str(
+            &call_tool("audit_ui_layout", json!({ "viewport_width": 1360, "viewport_height": 860 })).await,
+        )
+        .unwrap();
+        assert_eq!(layout_audit["passed"], true);
+
+        // Export Excel & PDF via MCP into temp dir
+        let xlsx_path = std::env::temp_dir().join("tcraft_mcp_test_invoices.xlsx");
+        let pdf_path = std::env::temp_dir().join("tcraft_mcp_test_invoice.pdf");
+        let _ = std::fs::remove_file(&xlsx_path);
+        let _ = std::fs::remove_file(&pdf_path);
+        assert!(call_tool("export_invoices_excel", json!({ "output_path": xlsx_path.to_string_lossy() }))
+            .await
+            .contains("Exported"));
+        assert!(call_tool("export_invoice_pdf", json!({ "output_path": pdf_path.to_string_lossy() }))
+            .await
+            .contains("Exported"));
+        assert!(xlsx_path.exists());
+        assert!(pdf_path.exists());
+        let _ = std::fs::remove_file(&xlsx_path);
+        let _ = std::fs::remove_file(&pdf_path);
+
         handle.stop();
     }
 }
