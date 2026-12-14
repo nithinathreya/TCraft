@@ -1,5 +1,5 @@
 use crate::gst::round2;
-use crate::models::{BillReferenceType, Company, DrCr};
+use crate::models::{dec, BillReferenceType, Company, Decimal, DrCr};
 use chrono::NaiveDate;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -9,9 +9,9 @@ pub struct PendingBill {
     pub bill_name: String,
     pub bill_date: String,
     pub due_date: String,
-    pub original_amount: f64,
-    pub cleared_amount: f64,
-    pub pending_amount: f64,
+    pub original_amount: Decimal,
+    pub cleared_amount: Decimal,
+    pub pending_amount: Decimal,
     pub pending_type: DrCr,
     pub days_overdue: i64,
 }
@@ -20,11 +20,11 @@ pub struct PendingBill {
 pub struct LedgerAgeingSummary {
     pub ledger_id: String,
     pub ledger_name: String,
-    pub total_outstanding: f64,
-    pub bucket_0_to_30: f64,
-    pub bucket_31_to_60: f64,
-    pub bucket_61_to_90: f64,
-    pub bucket_beyond_90: f64,
+    pub total_outstanding: Decimal,
+    pub bucket_0_to_30: Decimal,
+    pub bucket_31_to_60: Decimal,
+    pub bucket_61_to_90: Decimal,
+    pub bucket_beyond_90: Decimal,
     pub bills: Vec<PendingBill>,
 }
 
@@ -99,8 +99,8 @@ pub fn get_pending_bills_for_ledger(
             })
             .unwrap_or(bill_date);
 
-        let mut total_original = 0.0;
-        let mut total_adjusted = 0.0;
+        let mut total_original = Decimal::ZERO;
+        let mut total_adjusted = Decimal::ZERO;
         let mut primary_type = DrCr::Dr;
 
         for (_, item) in &items {
@@ -120,7 +120,7 @@ pub fn get_pending_bills_for_ledger(
         }
 
         let pending_amount = round2(total_original - total_adjusted);
-        if pending_amount > 0.01 {
+        if pending_amount > dec(0.01) {
             let days_overdue = (as_of - due_date).num_days().max(0);
             pending.push(PendingBill {
                 bill_name: display_name,
@@ -153,11 +153,11 @@ pub fn get_ledger_ageing_report(
         .unwrap_or_else(|| "Unknown Ledger".to_string());
 
     let bills = get_pending_bills_for_ledger(company, ledger_id, as_of_date);
-    let mut b0_30 = 0.0;
-    let mut b31_60 = 0.0;
-    let mut b61_90 = 0.0;
-    let mut b90_plus = 0.0;
-    let mut total = 0.0;
+    let mut b0_30 = Decimal::ZERO;
+    let mut b31_60 = Decimal::ZERO;
+    let mut b61_90 = Decimal::ZERO;
+    let mut b90_plus = Decimal::ZERO;
+    let mut total = Decimal::ZERO;
 
     for b in &bills {
         total += b.pending_amount;
@@ -202,11 +202,11 @@ fn get_ageing_report_by_drcr(
                 .into_iter()
                 .filter(|b| b.pending_type == target_drcr)
                 .collect();
-            let mut b0_30 = 0.0;
-            let mut b31_60 = 0.0;
-            let mut b61_90 = 0.0;
-            let mut b90_plus = 0.0;
-            let mut total = 0.0;
+            let mut b0_30 = Decimal::ZERO;
+            let mut b31_60 = Decimal::ZERO;
+            let mut b61_90 = Decimal::ZERO;
+            let mut b90_plus = Decimal::ZERO;
+            let mut total = Decimal::ZERO;
             for b in &bills {
                 total += b.pending_amount;
                 if b.days_overdue <= 30 {
@@ -230,13 +230,9 @@ fn get_ageing_report_by_drcr(
                 bills,
             }
         })
-        .filter(|r| r.total_outstanding > 0.01)
+        .filter(|r| r.total_outstanding > dec(0.01))
         .collect();
-    reports.sort_by(|a, b| {
-        b.total_outstanding
-            .partial_cmp(&a.total_outstanding)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    reports.sort_by(|a, b| b.total_outstanding.cmp(&a.total_outstanding));
     reports
 }
 
@@ -267,7 +263,7 @@ mod tests {
             id: "debtor_1".into(),
             name: "Acme Corp".into(),
             group: "Sundry Debtors".into(),
-            opening_balance: 0.0,
+            opening_balance: Decimal::ZERO,
             opening_drcr: DrCr::Dr,
             gstin: String::new(),
             state: "Karnataka".into(),
@@ -276,8 +272,8 @@ mod tests {
             address: String::new(),
             phone: String::new(),
             email: String::new(),
-            credit_limit: 0.0,
-            gst_rate: 0.0,
+            credit_limit: Decimal::ZERO,
+            gst_rate: Decimal::ZERO,
             is_bank_ledger: false,
             maintain_bill_by_bill: true,
             default_credit_days: 30,
@@ -299,12 +295,12 @@ mod tests {
             is_cancelled: false,
             entries: vec![],
             items: vec![],
-            total_taxable: 10000.0,
-            total_cgst: 0.0,
-            total_sgst: 0.0,
-            total_igst: 0.0,
-            total_cess: 0.0,
-            grand_total: 10000.0,
+            total_taxable: dec(10000.0),
+            total_cgst: Decimal::ZERO,
+            total_sgst: Decimal::ZERO,
+            total_igst: Decimal::ZERO,
+            total_cess: Decimal::ZERO,
+            grand_total: dec(10000.0),
             narration: String::new(),
             irn: String::new(),
             ack_no: String::new(),
@@ -320,11 +316,12 @@ mod tests {
                 reference_type: BillReferenceType::NewRef,
                 credit_period_days: 30,
                 due_date: "2026-01-31".into(),
-                amount: 10000.0,
+                amount: dec(10000.0),
                 drcr: DrCr::Dr,
             }],
             bank_tx_type: crate::models::BankTransactionType::Cheque,
-            round_off: 0.0,
+            round_off: Decimal::ZERO,
+            ..Default::default()
         };
 
         let mut v2 = v1.clone();
@@ -338,7 +335,7 @@ mod tests {
             reference_type: BillReferenceType::AgstRef,
             credit_period_days: 0,
             due_date: String::new(),
-            amount: 4000.0,
+            amount: dec(4000.0),
             drcr: DrCr::Cr,
         }];
 
@@ -348,9 +345,9 @@ mod tests {
 
         let report = get_receivables_ageing_report(&comp, "2026-03-15");
         assert_eq!(report.len(), 1);
-        assert_eq!(report[0].total_outstanding, 6000.0);
+        assert_eq!(report[0].total_outstanding, dec(6000.0));
         // 2026-01-31 to 2026-03-15 is 43 days -> 31-60 bucket
-        assert_eq!(report[0].bucket_31_to_60, 6000.0);
+        assert_eq!(report[0].bucket_31_to_60, dec(6000.0));
         assert_eq!(report[0].bills[0].days_overdue, 43);
     }
 
@@ -362,16 +359,16 @@ mod tests {
         // As of 2026-12-09 (0-30 bucket)
         let recv_dec = get_receivables_ageing_report(comp, "2026-12-09");
         assert_eq!(recv_dec.len(), 2);
-        let total_recv: f64 = recv_dec.iter().map(|r| r.total_outstanding).sum();
-        assert_eq!(round2(total_recv), 89_390.0); // 60,480 + 28,910
+        let total_recv: Decimal = recv_dec.iter().map(|r| r.total_outstanding).sum();
+        assert_eq!(round2(total_recv), dec(89_390.0)); // 60,480 + 28,910
 
         let pay_dec = get_payables_ageing_report(comp, "2026-12-09");
         assert_eq!(pay_dec.len(), 1);
-        assert_eq!(pay_dec[0].total_outstanding, 122_720.0);
+        assert_eq!(pay_dec[0].total_outstanding, dec(122_720.0));
 
         // As of 2027-01-05 (31-60 bucket for 2026-11-15/22/25 due dates)
         let recv_jan = get_receivables_ageing_report(comp, "2027-01-05");
-        let b31_60: f64 = recv_jan.iter().map(|r| r.bucket_31_to_60).sum();
-        assert_eq!(round2(b31_60), 89_390.0);
+        let b31_60: Decimal = recv_jan.iter().map(|r| r.bucket_31_to_60).sum();
+        assert_eq!(round2(b31_60), dec(89_390.0));
     }
 }

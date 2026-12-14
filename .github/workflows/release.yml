@@ -9,7 +9,7 @@ on:
       version:
         description: 'Release version label'
         required: true
-        default: '0.0.8-alpha'
+        default: '0.0.9-alpha'
 
 jobs:
   build-windows:
@@ -29,7 +29,7 @@ jobs:
         run: |
           $rawVer = "${{ github.event.inputs.version }}"
           if (-not $rawVer) { $rawVer = "${{ github.ref_name }}" -replace '^v','' }
-          if (-not $rawVer) { $rawVer = "0.0.8-alpha" }
+          if (-not $rawVer) { $rawVer = "0.0.9-alpha" }
           $ver = $rawVer
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $exePath = "dist/TCraft-$ver-windows-x86_64.exe"

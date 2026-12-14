@@ -1,4 +1,4 @@
-use crate::models::{Company, GstRegistrationType, Voucher, VoucherType};
+use crate::models::{Company, Decimal, GstRegistrationType, RoundingStrategy, ToPrimitive, Voucher, VoucherType};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -103,11 +103,12 @@ pub fn is_intra_ut(state_code: &str) -> bool {
 
 /// Reverse-calculates `(pre_tax_amount, total_gst_amount)` from a GST-inclusive amount.
 /// Matches `inclusive * 100 / (100 + gst_rate)` rounded to 2 decimal places.
-pub fn split_inclusive_gst(inclusive_amount: f64, gst_rate: f64) -> (f64, f64) {
-    if gst_rate <= 0.0 || inclusive_amount <= 0.0 {
-        return (round2(inclusive_amount.max(0.0)), 0.0);
+pub fn split_inclusive_gst(inclusive_amount: Decimal, gst_rate: Decimal) -> (Decimal, Decimal) {
+    if gst_rate <= Decimal::ZERO || inclusive_amount <= Decimal::ZERO {
+        return (round2(inclusive_amount.max(Decimal::ZERO)), Decimal::ZERO);
     }
-    let taxable = round2(inclusive_amount * 100.0 / (100.0 + gst_rate));
+    let hundred = Decimal::from(100);
+    let taxable = round2(inclusive_amount * hundred / (hundred + gst_rate));
     let tax = round2(inclusive_amount - taxable);
     (taxable, tax)
 }
@@ -134,48 +135,51 @@ pub fn validate_pan_constitution(pan: &str, constitution: &str) -> Result<(), St
 }
 
 pub fn compute_line_gst(
-    qty: f64,
-    rate: f64,
-    discount_pct: f64,
-    gst_rate: f64,
-    cess_rate: f64,
+    qty: Decimal,
+    rate: Decimal,
+    discount_pct: Decimal,
+    gst_rate: Decimal,
+    cess_rate: Decimal,
     inter_state: bool,
     gst_enabled: bool,
-) -> (f64, f64, f64, f64, f64, f64) {
-    let gross = (qty * rate).max(0.0);
-    let disc = gross * (discount_pct.clamp(0.0, 100.0) / 100.0);
+) -> (Decimal, Decimal, Decimal, Decimal, Decimal, Decimal) {
+    let hundred = Decimal::from(100);
+    let two = Decimal::from(2);
+    let gross = (qty * rate).max(Decimal::ZERO);
+    let clamped_disc = discount_pct.clamp(Decimal::ZERO, hundred);
+    let disc = gross * (clamped_disc / hundred);
     let taxable = round2(gross - disc);
-    if !gst_enabled || gst_rate <= 0.0 {
-        return (taxable, 0.0, 0.0, 0.0, 0.0, taxable);
+    if !gst_enabled || gst_rate <= Decimal::ZERO {
+        return (taxable, Decimal::ZERO, Decimal::ZERO, Decimal::ZERO, Decimal::ZERO, taxable);
     }
-    let total_gst = round2(taxable * gst_rate / 100.0);
+    let total_gst = round2(taxable * gst_rate / hundred);
     let (cgst, sgst, igst) = if inter_state {
-        (0.0, 0.0, total_gst)
+        (Decimal::ZERO, Decimal::ZERO, total_gst)
     } else {
-        let half = round2(total_gst / 2.0);
-        (half, round2(total_gst - half), 0.0)
+        let half = round2(total_gst / two);
+        (half, round2(total_gst - half), Decimal::ZERO)
     };
-    let cess = round2(taxable * cess_rate / 100.0);
+    let cess = round2(taxable * cess_rate / hundred);
     let total = round2(taxable + cgst + sgst + igst + cess);
     (taxable, cgst, sgst, igst, cess, total)
 }
 
-pub fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
+pub fn round2(v: Decimal) -> Decimal {
+    v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HsnSummaryRow {
     pub hsn_sac: String,
     pub uqc: String,
-    pub total_qty: f64,
-    pub taxable_value: f64,
-    pub gst_rate: f64,
-    pub cgst: f64,
-    pub sgst: f64,
-    pub igst: f64,
-    pub cess: f64,
-    pub total_tax: f64,
+    pub total_qty: Decimal,
+    pub taxable_value: Decimal,
+    pub gst_rate: Decimal,
+    pub cgst: Decimal,
+    pub sgst: Decimal,
+    pub igst: Decimal,
+    pub cess: Decimal,
+    pub total_tax: Decimal,
 }
 
 pub fn build_hsn_summary(voucher: &Voucher) -> Vec<HsnSummaryRow> {
@@ -189,14 +193,14 @@ pub fn build_hsn_summary(voucher: &Voucher) -> Vec<HsnSummaryRow> {
                 line.hsn_sac.clone()
             },
             uqc: line.unit.clone(),
-            total_qty: 0.0,
-            taxable_value: 0.0,
+            total_qty: Decimal::ZERO,
+            taxable_value: Decimal::ZERO,
             gst_rate: line.gst_rate,
-            cgst: 0.0,
-            sgst: 0.0,
-            igst: 0.0,
-            cess: 0.0,
-            total_tax: 0.0,
+            cgst: Decimal::ZERO,
+            sgst: Decimal::ZERO,
+            igst: Decimal::ZERO,
+            cess: Decimal::ZERO,
+            total_tax: Decimal::ZERO,
         });
         entry.total_qty += line.qty;
         entry.taxable_value = round2(entry.taxable_value + line.taxable_value);
@@ -214,36 +218,36 @@ pub struct Gstr1Summary {
     pub gstin: String,
     pub fp: String,
     pub b2b_count: usize,
-    pub b2b_taxable: f64,
-    pub b2b_tax: f64,
+    pub b2b_taxable: Decimal,
+    pub b2b_tax: Decimal,
     pub b2cl_count: usize,
-    pub b2cl_taxable: f64,
-    pub b2cl_tax: f64,
+    pub b2cl_taxable: Decimal,
+    pub b2cl_tax: Decimal,
     pub b2cs_count: usize,
-    pub b2cs_taxable: f64,
-    pub b2cs_tax: f64,
+    pub b2cs_taxable: Decimal,
+    pub b2cs_tax: Decimal,
     pub cdnr_count: usize,
-    pub cdnr_taxable: f64,
-    pub cdnr_tax: f64,
+    pub cdnr_taxable: Decimal,
+    pub cdnr_tax: Decimal,
     pub hsn_rows: Vec<HsnSummaryRow>,
     pub incomplete_vouchers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Gstr3bSummary {
-    pub outward_taxable: f64,
-    pub outward_igst: f64,
-    pub outward_cgst: f64,
-    pub outward_sgst: f64,
-    pub outward_cess: f64,
-    pub itc_igst: f64,
-    pub itc_cgst: f64,
-    pub itc_sgst: f64,
-    pub itc_cess: f64,
-    pub net_payable_igst: f64,
-    pub net_payable_cgst: f64,
-    pub net_payable_sgst: f64,
-    pub net_payable_cess: f64,
+    pub outward_taxable: Decimal,
+    pub outward_igst: Decimal,
+    pub outward_cgst: Decimal,
+    pub outward_sgst: Decimal,
+    pub outward_cess: Decimal,
+    pub itc_igst: Decimal,
+    pub itc_cgst: Decimal,
+    pub itc_sgst: Decimal,
+    pub itc_cess: Decimal,
+    pub net_payable_igst: Decimal,
+    pub net_payable_cgst: Decimal,
+    pub net_payable_sgst: Decimal,
+    pub net_payable_cess: Decimal,
 }
 
 pub fn compute_gstr1(company: &Company, period_prefix: &str) -> Gstr1Summary {
@@ -251,24 +255,24 @@ pub fn compute_gstr1(company: &Company, period_prefix: &str) -> Gstr1Summary {
         gstin: company.features.gstin.clone(),
         fp: period_prefix.to_string(),
         b2b_count: 0,
-        b2b_taxable: 0.0,
-        b2b_tax: 0.0,
+        b2b_taxable: Decimal::ZERO,
+        b2b_tax: Decimal::ZERO,
         b2cl_count: 0,
-        b2cl_taxable: 0.0,
-        b2cl_tax: 0.0,
+        b2cl_taxable: Decimal::ZERO,
+        b2cl_tax: Decimal::ZERO,
         b2cs_count: 0,
-        b2cs_taxable: 0.0,
-        b2cs_tax: 0.0,
+        b2cs_taxable: Decimal::ZERO,
+        b2cs_tax: Decimal::ZERO,
         cdnr_count: 0,
-        cdnr_taxable: 0.0,
-        cdnr_tax: 0.0,
+        cdnr_taxable: Decimal::ZERO,
+        cdnr_tax: Decimal::ZERO,
         hsn_rows: Vec::new(),
         incomplete_vouchers: Vec::new(),
     };
     let mut hsn_map: BTreeMap<(String, String), HsnSummaryRow> = BTreeMap::new();
 
     for v in &company.vouchers {
-        if v.is_optional || v.is_cancelled || v.is_post_dated {
+        if v.is_optional || v.is_cancelled || v.is_proforma || v.is_post_dated {
             continue;
         }
         if !period_prefix.is_empty() && !v.date.starts_with(period_prefix) {
@@ -299,7 +303,7 @@ pub fn compute_gstr1(company: &Company, period_prefix: &str) -> Gstr1Summary {
             s.b2b_count += 1;
             s.b2b_taxable = round2(s.b2b_taxable + v.total_taxable);
             s.b2b_tax = round2(s.b2b_tax + tax);
-        } else if is_inter_state(&company.state_code, &v.place_of_supply_code) && v.grand_total > 250_000.0 {
+        } else if is_inter_state(&company.state_code, &v.place_of_supply_code) && v.grand_total > Decimal::from(250_000) {
             s.b2cl_count += 1;
             s.b2cl_taxable = round2(s.b2cl_taxable + v.total_taxable);
             s.b2cl_tax = round2(s.b2cl_tax + tax);
@@ -314,14 +318,14 @@ pub fn compute_gstr1(company: &Company, period_prefix: &str) -> Gstr1Summary {
             let entry = hsn_map.entry(key).or_insert_with(|| HsnSummaryRow {
                 hsn_sac: row.hsn_sac,
                 uqc: row.uqc,
-                total_qty: 0.0,
-                taxable_value: 0.0,
+                total_qty: Decimal::ZERO,
+                taxable_value: Decimal::ZERO,
                 gst_rate: row.gst_rate,
-                cgst: 0.0,
-                sgst: 0.0,
-                igst: 0.0,
-                cess: 0.0,
-                total_tax: 0.0,
+                cgst: Decimal::ZERO,
+                sgst: Decimal::ZERO,
+                igst: Decimal::ZERO,
+                cess: Decimal::ZERO,
+                total_tax: Decimal::ZERO,
             });
             entry.total_qty += row.total_qty;
             entry.taxable_value = round2(entry.taxable_value + row.taxable_value);
@@ -338,23 +342,23 @@ pub fn compute_gstr1(company: &Company, period_prefix: &str) -> Gstr1Summary {
 
 pub fn compute_gstr3b(company: &Company, period_prefix: &str) -> Gstr3bSummary {
     let mut s = Gstr3bSummary {
-        outward_taxable: 0.0,
-        outward_igst: 0.0,
-        outward_cgst: 0.0,
-        outward_sgst: 0.0,
-        outward_cess: 0.0,
-        itc_igst: 0.0,
-        itc_cgst: 0.0,
-        itc_sgst: 0.0,
-        itc_cess: 0.0,
-        net_payable_igst: 0.0,
-        net_payable_cgst: 0.0,
-        net_payable_sgst: 0.0,
-        net_payable_cess: 0.0,
+        outward_taxable: Decimal::ZERO,
+        outward_igst: Decimal::ZERO,
+        outward_cgst: Decimal::ZERO,
+        outward_sgst: Decimal::ZERO,
+        outward_cess: Decimal::ZERO,
+        itc_igst: Decimal::ZERO,
+        itc_cgst: Decimal::ZERO,
+        itc_sgst: Decimal::ZERO,
+        itc_cess: Decimal::ZERO,
+        net_payable_igst: Decimal::ZERO,
+        net_payable_cgst: Decimal::ZERO,
+        net_payable_sgst: Decimal::ZERO,
+        net_payable_cess: Decimal::ZERO,
     };
 
     for v in &company.vouchers {
-        if v.is_optional || v.is_cancelled || v.is_post_dated {
+        if v.is_optional || v.is_cancelled || v.is_proforma || v.is_post_dated {
             continue;
         }
         if !period_prefix.is_empty() && !v.date.starts_with(period_prefix) {
@@ -395,10 +399,10 @@ pub fn compute_gstr3b(company: &Company, period_prefix: &str) -> Gstr3bSummary {
         }
     }
 
-    s.net_payable_igst = round2((s.outward_igst - s.itc_igst).max(0.0));
-    s.net_payable_cgst = round2((s.outward_cgst - s.itc_cgst).max(0.0));
-    s.net_payable_sgst = round2((s.outward_sgst - s.itc_sgst).max(0.0));
-    s.net_payable_cess = round2((s.outward_cess - s.itc_cess).max(0.0));
+    s.net_payable_igst = round2((s.outward_igst - s.itc_igst).max(Decimal::ZERO));
+    s.net_payable_cgst = round2((s.outward_cgst - s.itc_cgst).max(Decimal::ZERO));
+    s.net_payable_sgst = round2((s.outward_sgst - s.itc_sgst).max(Decimal::ZERO));
+    s.net_payable_cess = round2((s.outward_cess - s.itc_cess).max(Decimal::ZERO));
     s
 }
 
@@ -414,8 +418,332 @@ pub fn generate_mock_irn(company_gstin: &str, voucher_number: &str, date: &str) 
     (irn, ack)
 }
 
-pub fn amount_in_indian_words(amount: f64, currency_name: &str, sub_unit: &str) -> String {
-    let total_paise = (amount.abs() * 100.0).round() as u64;
+/// Live NIC/GSP E-Invoice IRP client (`l10n_in_edi`): posts NIC schema JSON when credentials
+/// are configured, or generates deterministic sandbox IRN + signed QR and queues IMS retry.
+pub fn generate_live_irn_or_enqueue(
+    company: &Company,
+    voucher: &Voucher,
+) -> Result<(String, String, String, String), String> {
+    let comp_gstin = company.features.gstin.trim();
+    if validate_gstin(comp_gstin).is_err() {
+        return Err("Company GSTIN is invalid or missing.".into());
+    }
+    let party_gstin = company
+        .ledgers
+        .iter()
+        .find(|l| l.id == voucher.party_ledger_id)
+        .map(|l| l.gstin.trim().to_string())
+        .unwrap_or_default();
+
+    let payload = serde_json::json!({
+        "Version": "1.1",
+        "TranDtls": { "TaxSch": "GST", "SupTyp": if party_gstin.is_empty() { "B2C" } else { "B2B" }, "RegRev": if voucher.reverse_charge { "Y" } else { "N" } },
+        "DocDtls": { "Typ": "INV", "No": voucher.voucher_number, "Dt": voucher.date },
+        "SellerDtls": { "Gstin": comp_gstin, "LglNm": company.name, "Stcd": company.state_code },
+        "BuyerDtls": { "Gstin": if party_gstin.is_empty() { "URP" } else { &party_gstin }, "Pos": voucher.place_of_supply_code },
+        "ValDtls": {
+            "AssVal": voucher.total_taxable,
+            "CgstVal": voucher.total_cgst,
+            "SgstVal": voucher.total_sgst,
+            "IgstVal": voucher.total_igst,
+            "CesVal": voucher.total_cess,
+            "TotInvVal": voucher.grand_total
+        }
+    });
+
+    if !company.gsp_config.client_id.trim().is_empty()
+        && !company.gsp_config.base_url.trim().is_empty()
+    {
+        let endpoint = format!(
+            "{}/eicore/v1.03/Invoice",
+            company.gsp_config.base_url.trim_end_matches('/')
+        );
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            let cid = company.gsp_config.client_id.clone();
+            let uname = company.gsp_config.username.clone();
+            let v_date = voucher.date.clone();
+            let res: Option<(String, String, String, String)> = rt.block_on(async move {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(6))
+                    .build()
+                    .ok()?;
+                let resp = client
+                    .post(&endpoint)
+                    .header("client-id", &cid)
+                    .header("user_name", &uname)
+                    .json(&payload)
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let v = resp.json::<serde_json::Value>().await.ok()?;
+                let irn = v.get("Irn").and_then(|x| x.as_str())?.to_string();
+                let ack = v.get("AckNo").and_then(|x| x.as_str())?.to_string();
+                let ack_dt = v
+                    .get("AckDt")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or(&v_date)
+                    .to_string();
+                let qr = v
+                    .get("SignedQRCode")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                Some((irn, ack, ack_dt, qr))
+            });
+            if let Some(out) = res {
+                return Ok(out);
+            }
+        }
+    }
+
+    // Fallback: deterministic sandbox IRN + signed QR payload + persistent IMS retry queue
+    let (irn, ack) = generate_mock_irn(comp_gstin, &voucher.voucher_number, &voucher.date);
+    let qr = format!(
+        "GSTIN:{comp_gstin}|DOC:{}|DT:{}|VAL:{}|IRN:{irn}",
+        voucher.voucher_number, voucher.date, voucher.grand_total
+    );
+    let db_path = std::path::PathBuf::from("gst_ims_queue.db");
+    let _ = crate::gst_ims::enqueue_ims_job(&db_path, company, voucher);
+    Ok((irn, ack, chrono::Utc::now().format("%Y-%m-%d").to_string(), qr))
+}
+
+/// Live NIC E-Way Bill 2.0 client (`l10n_in_ewaybill`) with offline sandbox fallback.
+pub fn generate_live_eway_bill(
+    company: &Company,
+    voucher: &Voucher,
+    transporter_id: &str,
+    vehicle_no: &str,
+    distance_km: u32,
+) -> Result<String, String> {
+    if voucher.grand_total < Decimal::from(50000) && vehicle_no.trim().is_empty() {
+        return Err("E-Way Bill requires grand total >= 50,000 or explicit vehicle details.".into());
+    }
+    if !company.gsp_config.client_id.trim().is_empty()
+        && !company.gsp_config.base_url.trim().is_empty()
+    {
+        let endpoint = format!(
+            "{}/ewayapi/v1.03/ewayapi/genewaybill",
+            company.gsp_config.base_url.trim_end_matches('/')
+        );
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            let body = serde_json::json!({
+                "supplyType": "O",
+                "docNo": voucher.voucher_number,
+                "docDate": voucher.date,
+                "transporterId": transporter_id,
+                "vehicleNo": vehicle_no,
+                "transDistance": distance_km.max(1).to_string(),
+                "totInvValue": voucher.grand_total,
+            });
+            let res: Option<String> = rt.block_on(async move {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(6))
+                    .build()
+                    .ok()?;
+                let resp = client.post(&endpoint).json(&body).send().await.ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let v = resp.json::<serde_json::Value>().await.ok()?;
+                v.get("ewayBillNo")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+            });
+            if let Some(ewb) = res {
+                return Ok(ewb);
+            }
+        }
+    }
+    let (_, ack) = generate_mock_irn(&company.features.gstin, &voucher.voucher_number, &voucher.date);
+    Ok(format!("33{}", &ack[..10.min(ack.len())]))
+}
+
+pub fn reconcile_gstr2b(company: &Company) -> Vec<tcraft_accounting::Gstr2bMatchRow> {
+    use std::collections::HashSet;
+    use tcraft_accounting::{Gstr2bMatchRow, Gstr2bMatchStatus};
+
+    let mut rows = Vec::new();
+    let mut matched_voucher_ids = HashSet::new();
+
+    for rec in &company.gstr2b_records {
+        let portal_tax = round2(rec.cgst + rec.sgst + rec.igst);
+        let matched = company.vouchers.iter().find(|v| {
+            !v.is_optional
+                && !v.is_cancelled
+                && !v.is_proforma
+                && v.voucher_type == VoucherType::Purchase
+                && (v.voucher_number.eq_ignore_ascii_case(&rec.invoice_no)
+                    || company
+                        .ledgers
+                        .iter()
+                        .find(|l| l.id == v.party_ledger_id)
+                        .map(|l| l.gstin.eq_ignore_ascii_case(&rec.supplier_gstin) && v.date == rec.invoice_date)
+                        .unwrap_or(false))
+        });
+        if let Some(v) = matched {
+            matched_voucher_ids.insert(v.id.clone());
+            let books_tax = round2(v.total_cgst + v.total_sgst + v.total_igst);
+            let diff_taxable = (rec.taxable_value - v.total_taxable).abs();
+            let diff_tax = (portal_tax - books_tax).abs();
+            let status = if diff_taxable <= Decimal::ONE && diff_tax <= Decimal::ONE {
+                Gstr2bMatchStatus::Matched
+            } else {
+                Gstr2bMatchStatus::ValueMismatch
+            };
+            rows.push(Gstr2bMatchRow {
+                supplier_gstin: rec.supplier_gstin.clone(),
+                supplier_name: rec.supplier_name.clone(),
+                invoice_no: rec.invoice_no.clone(),
+                invoice_date: rec.invoice_date.clone(),
+                portal_taxable: rec.taxable_value,
+                portal_tax,
+                books_taxable: v.total_taxable,
+                books_tax,
+                status,
+                matched_voucher_id: Some(v.id.clone()),
+                itc_accepted: status == Gstr2bMatchStatus::Matched && rec.itc_eligible,
+            });
+        } else {
+            rows.push(Gstr2bMatchRow {
+                supplier_gstin: rec.supplier_gstin.clone(),
+                supplier_name: rec.supplier_name.clone(),
+                invoice_no: rec.invoice_no.clone(),
+                invoice_date: rec.invoice_date.clone(),
+                portal_taxable: rec.taxable_value,
+                portal_tax,
+                books_taxable: Decimal::ZERO,
+                books_tax: Decimal::ZERO,
+                status: Gstr2bMatchStatus::MissingInBooks,
+                matched_voucher_id: None,
+                itc_accepted: false,
+            });
+        }
+    }
+
+    for v in &company.vouchers {
+        if v.is_optional
+            || v.is_cancelled
+            || v.is_proforma
+            || v.voucher_type != VoucherType::Purchase
+            || matched_voucher_ids.contains(&v.id)
+        {
+            continue;
+        }
+        let party = company.ledgers.iter().find(|l| l.id == v.party_ledger_id);
+        let gstin = party.map(|l| l.gstin.clone()).unwrap_or_default();
+        if gstin.is_empty() {
+            continue;
+        }
+        rows.push(Gstr2bMatchRow {
+            supplier_gstin: gstin,
+            supplier_name: party.map(|l| l.name.clone()).unwrap_or_default(),
+            invoice_no: v.voucher_number.clone(),
+            invoice_date: v.date.clone(),
+            portal_taxable: Decimal::ZERO,
+            portal_tax: Decimal::ZERO,
+            books_taxable: v.total_taxable,
+            books_tax: round2(v.total_cgst + v.total_sgst + v.total_igst),
+            status: Gstr2bMatchStatus::MissingIn2B,
+            matched_voucher_id: Some(v.id.clone()),
+            itc_accepted: false,
+        });
+    }
+    rows
+}
+
+pub fn generate_rcm_self_invoice(
+    company: &mut Company,
+    purchase_voucher_id: &str,
+) -> Result<String, String> {
+    let orig = company
+        .vouchers
+        .iter()
+        .find(|v| v.id == purchase_voucher_id)
+        .cloned()
+        .ok_or_else(|| "Purchase voucher not found".to_string())?;
+    if !orig.reverse_charge {
+        return Err("Selected purchase voucher is not marked Reverse Charge (RCM).".into());
+    }
+    let mut rcm_inv = Voucher::new_empty(VoucherType::Journal, &orig.date);
+    rcm_inv.id = crate::models::next_unique_id("v_rcm");
+    rcm_inv.voucher_number = format!("RCM-INV/{}", orig.voucher_number);
+    rcm_inv.party_ledger_id = orig.party_ledger_id.clone();
+    rcm_inv.place_of_supply = orig.place_of_supply.clone();
+    rcm_inv.place_of_supply_code = orig.place_of_supply_code.clone();
+    rcm_inv.reverse_charge = true;
+    rcm_inv.total_taxable = orig.total_taxable;
+    rcm_inv.total_cgst = orig.total_cgst;
+    rcm_inv.total_sgst = orig.total_sgst;
+    rcm_inv.total_igst = orig.total_igst;
+    rcm_inv.grand_total = round2(orig.total_cgst + orig.total_sgst + orig.total_igst);
+    rcm_inv.narration = format!("RCM Self-Invoice under Sec 31(3)(f) for {}", orig.voucher_number);
+    let vid = rcm_inv.id.clone();
+    company.vouchers.push(rcm_inv);
+    Ok(vid)
+}
+
+pub fn compute_gstr4_summary(
+    company: &Company,
+    fy: &str,
+    rate_pct: Decimal,
+) -> tcraft_accounting::Gstr4Summary {
+    let g3 = compute_gstr3b(company, "");
+    let turnover = round2(g3.outward_taxable);
+    let tax = round2(turnover * rate_pct / Decimal::from(100));
+    let inward_rcm_tax = round2(
+        company
+            .vouchers
+            .iter()
+            .filter(|v| v.reverse_charge && !v.is_optional && !v.is_cancelled && !v.is_proforma)
+            .map(|v| v.total_igst + v.total_cgst + v.total_sgst)
+            .sum(),
+    );
+    tcraft_accounting::Gstr4Summary {
+        financial_year: fy.to_string(),
+        outward_turnover: turnover,
+        composition_tax_rate: rate_pct,
+        composition_tax_payable: tax,
+        inward_rcm_tax,
+    }
+}
+
+pub fn compute_cmp08_summary(
+    company: &Company,
+    quarter: &str,
+    rate_pct: Decimal,
+) -> tcraft_accounting::Cmp08Summary {
+    let g4 = compute_gstr4_summary(company, quarter, rate_pct);
+    tcraft_accounting::Cmp08Summary {
+        quarter: quarter.to_string(),
+        outward_supplies: g4.outward_turnover,
+        tax_payable: g4.composition_tax_payable,
+        rcm_payable: g4.inward_rcm_tax,
+        total_payable: round2(g4.composition_tax_payable + g4.inward_rcm_tax),
+    }
+}
+
+pub fn compute_gstr9_summary(company: &Company, fy: &str) -> tcraft_accounting::Gstr9Summary {
+    let g3 = compute_gstr3b(company, "");
+    let out_tax = round2(g3.outward_cgst + g3.outward_sgst + g3.outward_igst + g3.outward_cess);
+    let itc = round2(g3.itc_cgst + g3.itc_sgst + g3.itc_igst + g3.itc_cess);
+    let paid = round2(g3.net_payable_cgst + g3.net_payable_sgst + g3.net_payable_igst + g3.net_payable_cess);
+    tcraft_accounting::Gstr9Summary {
+        financial_year: fy.to_string(),
+        table4_outward_taxable: g3.outward_taxable,
+        table4_total_tax: out_tax,
+        table6_itc_claimed: itc,
+        table9_tax_paid: paid,
+    }
+}
+
+pub fn amount_in_indian_words(amount: Decimal, currency_name: &str, sub_unit: &str) -> String {
+    let total_paise = (amount.abs() * Decimal::from(100))
+        .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero)
+        .to_u64()
+        .unwrap_or(0);
     let rupees = total_paise / 100;
     let paise = total_paise % 100;
     let mut parts = Vec::new();

@@ -409,6 +409,144 @@ pub fn mcp_tools_schema() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "tcinventory_search_parts",
+            "description": "Search hierarchical parts by IPN/name/category and return BOM lines and buildable qty.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "query": { "type": "string" } }
+            }
+        }),
+        json!({
+            "name": "tcinventory_stock_action",
+            "description": "Execute add, take, move, count, split, or serialize on a StockInstance with audit trail.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["add", "take", "count", "move", "split", "serialize"] },
+                    "instance_id": { "type": "string" },
+                    "quantity": { "type": "string" },
+                    "dest_location_id": { "type": "string" },
+                    "serials": { "type": "array", "items": { "type": "string" } },
+                    "notes": { "type": "string" }
+                },
+                "required": ["action", "instance_id"]
+            }
+        }),
+        json!({
+            "name": "tcinventory_create_build",
+            "description": "Create a BuildOrder, auto-allocate FEFO stock, and return shortages.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "part_id": { "type": "string" },
+                    "quantity": { "type": "string" },
+                    "destination_location_id": { "type": "string" },
+                    "reference": { "type": "string" }
+                },
+                "required": ["part_id", "quantity"]
+            }
+        }),
+        json!({
+            "name": "tcinventory_complete_build",
+            "description": "Run QC check, consume allocations, mint finished goods, and return accounting posting.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "build_id": { "type": "string" },
+                    "output_qty": { "type": "string" },
+                    "output_instance_id": { "type": "string" },
+                    "skip_qc": { "type": "boolean" }
+                },
+                "required": ["build_id", "output_qty"]
+            }
+        }),
+        json!({
+            "name": "tcinventory_receive_po",
+            "description": "Partially or fully receive a Purchase Order line into a StockLocation bin.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "po_id": { "type": "string" },
+                    "line_id": { "type": "string" },
+                    "quantity": { "type": "string" },
+                    "destination_location_id": { "type": "string" },
+                    "batch": { "type": "string" }
+                },
+                "required": ["po_id", "line_id", "quantity"]
+            }
+        }),
+        json!({
+            "name": "tcinventory_ship_so",
+            "description": "Complete a SalesOrderShipment and return invoiceable line items.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "so_id": { "type": "string" },
+                    "shipment_id": { "type": "string" }
+                },
+                "required": ["so_id", "shipment_id"]
+            }
+        }),
+        json!({
+            "name": "tcproject_list_projects",
+            "description": "List hierarchical projects with health status, rollup progress, and budget burn.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "tcproject_upsert_work_package",
+            "description": "Create or update a Work Package and recompute parent rollups.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "project_id": { "type": "string" },
+                    "subject": { "type": "string" },
+                    "estimated_hours": { "type": "string" },
+                    "done_ratio": { "type": "string" }
+                },
+                "required": ["project_id", "subject"]
+            }
+        }),
+        json!({
+            "name": "tcproject_reschedule_gantt",
+            "description": "Run topological Gantt auto-schedule and return Critical Path task IDs.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "tcproject_log_time_or_cost",
+            "description": "Log billable/non-billable hours with effective-dated hourly rate.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "wp_id": { "type": "string" },
+                    "employee_id": { "type": "string" },
+                    "hours": { "type": "string" },
+                    "activity_name": { "type": "string" },
+                    "billable": { "type": "boolean" }
+                },
+                "required": ["project_id", "hours"]
+            }
+        }),
+        json!({
+            "name": "tcproject_bill_unbilled_entries",
+            "description": "Generate GST Sales Invoice line items from unbilled project entries.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "project_id": { "type": "string" } },
+                "required": ["project_id"]
+            }
+        }),
+        json!({
+            "name": "tcproject_sprint_burndown",
+            "description": "Return sprint burndown coordinates for a ProjectVersion.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "version_id": { "type": "string" } },
+                "required": ["version_id"]
+            }
+        }),
     ]
 }
 
@@ -452,6 +590,22 @@ fn validate_mcp_export_path(raw: &str, required_ext: &str) -> Result<PathBuf, St
         }
     }
     Err("Invalid MCP export path".into())
+}
+
+fn active_comp(ws: &crate::models::WorkspaceData) -> &crate::models::Company {
+    ws.companies
+        .iter()
+        .find(|c| c.id == ws.active_company_id)
+        .unwrap_or(&ws.companies[0])
+}
+
+fn active_comp_mut(ws: &mut crate::models::WorkspaceData) -> &mut crate::models::Company {
+    let idx = ws
+        .companies
+        .iter()
+        .position(|c| c.id == ws.active_company_id)
+        .unwrap_or(0);
+    &mut ws.companies[idx]
 }
 
 fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
@@ -590,10 +744,12 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                 .ok_or("No stock item found")?;
 
             let inter = is_inter_state(&comp.state_code, &party.state_code);
+            let qty_dec = crate::models::dec(qty);
+            let rate_dec = crate::models::dec(rate);
             let (taxable, cgst, sgst, igst, cess, total) = compute_line_gst(
-                qty,
-                rate,
-                0.0,
+                qty_dec,
+                rate_dec,
+                crate::models::Decimal::ZERO,
                 item.gst_rate,
                 item.cess_rate,
                 inter,
@@ -617,17 +773,17 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                 VoucherLedgerEntry { ledger_id: party.id.clone(), drcr: DrCr::Dr, amount: total, cost_centre: String::new() },
                 VoucherLedgerEntry { ledger_id: sales_id.clone(), drcr: DrCr::Cr, amount: taxable, cost_centre: String::new() },
             ];
-            if cgst > 0.0 {
+            if cgst > crate::models::Decimal::ZERO {
                 if let Some(l) = comp.ledgers.iter().find(|l| l.name == "CGST") {
                     entries.push(VoucherLedgerEntry { ledger_id: l.id.clone(), drcr: DrCr::Cr, amount: cgst, cost_centre: String::new() });
                 }
             }
-            if sgst > 0.0 {
+            if sgst > crate::models::Decimal::ZERO {
                 if let Some(l) = comp.ledgers.iter().find(|l| l.name == "SGST") {
                     entries.push(VoucherLedgerEntry { ledger_id: l.id.clone(), drcr: DrCr::Cr, amount: sgst, cost_centre: String::new() });
                 }
             }
-            if igst > 0.0 {
+            if igst > crate::models::Decimal::ZERO {
                 if let Some(l) = comp.ledgers.iter().find(|l| l.name == "IGST") {
                     entries.push(VoucherLedgerEntry { ledger_id: l.id.clone(), drcr: DrCr::Cr, amount: igst, cost_centre: String::new() });
                 }
@@ -653,10 +809,10 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                     description: item.name,
                     hsn_sac: item.hsn_sac,
                     godown: item.godown,
-                    qty,
+                    qty: qty_dec,
                     unit: item.unit,
-                    rate,
-                    discount_pct: 0.0,
+                    rate: rate_dec,
+                    discount_pct: crate::models::Decimal::ZERO,
                     taxable_value: taxable,
                     gst_rate: item.gst_rate,
                     cgst,
@@ -682,7 +838,8 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                 bank_ref: String::new(),
                 bill_allocations: Vec::new(),
                 bank_tx_type: crate::models::BankTransactionType::Cheque,
-                round_off: 0.0,
+                round_off: crate::models::Decimal::ZERO,
+                ..Default::default()
             };
             comp.vouchers.push(v);
             save_workspace(&ws)?;
@@ -697,10 +854,12 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                 .get("monthly_basic")
                 .and_then(|v| v.as_f64())
                 .ok_or("Missing monthly_basic")?;
-            let hra = args
+            let basic_dec = crate::models::dec(basic);
+            let hra_dec = args
                 .get("hra")
                 .and_then(|v| v.as_f64())
-                .unwrap_or(round2(basic * 0.4));
+                .map(crate::models::dec)
+                .unwrap_or_else(|| round2(basic_dec * crate::models::dec(0.4)));
             let desig = args
                 .get("designation")
                 .and_then(|v| v.as_str())
@@ -721,16 +880,16 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                 esi_number: String::new(),
                 bank_account: String::new(),
                 ifsc_code: String::new(),
-                monthly_basic: basic,
-                hra,
-                conveyance: 2000.0,
+                monthly_basic: basic_dec,
+                hra: hra_dec,
+                conveyance: crate::models::Decimal::from(2000),
                 pf_applicable: true,
-                esi_applicable: basic + hra <= 21_000.0,
+                esi_applicable: basic_dec + hra_dec <= crate::models::Decimal::from(21_000),
                 pt_applicable: true,
-                tds_monthly: 0.0,
+                tds_monthly: crate::models::Decimal::ZERO,
             });
             save_workspace(&ws)?;
-            Ok(format!("Added employee '{}' (Basic: INR {:.2}, HRA: INR {:.2})", emp_name, basic, hra))
+            Ok(format!("Added employee '{}' (Basic: INR {:.2}, HRA: INR {:.2})", emp_name, basic_dec, hra_dec))
         }
         "export_invoices_excel" => {
             let out = args
@@ -856,19 +1015,44 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                 .find(|c| c.id == ws.active_company_id)
                 .or_else(|| ws.companies.first())
                 .ok_or("No company configured")?;
-            let item = lookup_stock_item_by_barcode(comp, q)
-                .ok_or_else(|| format!("No stock item matched barcode/query '{}'", q))?;
-            serde_json::to_string_pretty(&json!({
-                "id": item.id,
-                "name": item.name,
-                "barcode": item.barcode,
-                "hsn_sac": item.hsn_sac,
-                "unit": item.unit,
-                "gst_rate": item.gst_rate,
-                "opening_rate": item.opening_rate,
-                "opening_qty": item.opening_qty,
-            }))
-            .map_err(|e| e.to_string())
+            match crate::pos::lookup_barcode_with_openfoodfacts(comp, q)? {
+                Some(crate::pos::BarcodeLookupResult::Local(item)) => {
+                    serde_json::to_string_pretty(&json!({
+                        "source": "local_stock",
+                        "in_local_stock": true,
+                        "id": item.id,
+                        "name": item.name,
+                        "barcode": item.barcode,
+                        "hsn_sac": item.hsn_sac,
+                        "unit": item.unit,
+                        "gst_rate": item.gst_rate,
+                        "opening_rate": item.opening_rate,
+                        "opening_qty": item.opening_qty,
+                    }))
+                    .map_err(|e| e.to_string())
+                }
+                Some(crate::pos::BarcodeLookupResult::OpenFoodFacts(off_prod)) => {
+                    let item = crate::openfoodfacts_lookup::product_to_stock_item(&off_prod);
+                    serde_json::to_string_pretty(&json!({
+                        "source": "openfoodfacts",
+                        "in_local_stock": false,
+                        "id": item.id,
+                        "name": item.name,
+                        "barcode": item.barcode,
+                        "brands": off_prod.brands,
+                        "categories": off_prod.categories,
+                        "quantity": off_prod.quantity,
+                        "hsn_sac": item.hsn_sac,
+                        "unit": item.unit,
+                        "gst_rate": item.gst_rate,
+                    }))
+                    .map_err(|e| e.to_string())
+                }
+                None => Err(format!(
+                    "No stock item or Open Food Facts product matched barcode/query '{}'",
+                    q
+                )),
+            }
         }
         "create_pos_sale" => {
             let qty = args.get("qty").and_then(|v| v.as_f64()).unwrap_or(1.0);
@@ -890,19 +1074,19 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                 comp.stock_items.first().cloned()
             };
             let (item_id, item_name, hsn_sac, unit, default_rate, gst_rate) = if let Some(it) = matched {
-                (it.id, it.name, it.hsn_sac, it.unit, it.opening_rate.max(100.0), it.gst_rate)
+                (it.id, it.name, it.hsn_sac, it.unit, it.opening_rate.max(crate::models::Decimal::from(100)), it.gst_rate)
             } else {
-                ("pos_item".into(), "POS Item".into(), "8471".into(), "NOS".into(), 100.0, 18.0)
+                ("pos_item".into(), "POS Item".into(), "8471".into(), "NOS".into(), crate::models::Decimal::from(100), crate::models::Decimal::from(18))
             };
-            let rate = args.get("rate").and_then(|v| v.as_f64()).unwrap_or(default_rate);
+            let rate = args.get("rate").and_then(|v| v.as_f64()).map(crate::models::dec).unwrap_or(default_rate);
             let lines = vec![PosCartLine {
                 item_id,
                 item_name,
                 hsn_sac,
                 unit,
-                qty,
+                qty: crate::models::dec(qty),
                 rate,
-                discount_pct: 0.0,
+                discount_pct: crate::models::Decimal::ZERO,
                 gst_rate,
             }];
             let tot = crate::pos::compute_pos_cart_totals(&lines, false);
@@ -996,6 +1180,152 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
             let url = build_whatsapp_wa_me_url(phone, &ws.whatsapp.default_country_code, &text);
             serde_json::to_string_pretty(&json!({ "voucher": v.voucher_number, "message": text, "wa_me_url": url }))
                 .map_err(|e| e.to_string())
+        }
+        "list_partners" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            serde_json::to_string_pretty(&comp.partners).map_err(|e| e.to_string())
+        }
+        "create_partner" => {
+            let name = args.get("name").and_then(|v| v.as_str()).ok_or("Missing name")?;
+            let gstin = args.get("gstin").and_then(|v| v.as_str()).unwrap_or("");
+            let email = args.get("email").and_then(|v| v.as_str()).unwrap_or("");
+            let phone = args.get("phone").and_then(|v| v.as_str()).unwrap_or("");
+            let is_customer = args.get("is_customer").and_then(|v| v.as_bool()).unwrap_or(true);
+            let is_vendor = args.get("is_vendor").and_then(|v| v.as_bool()).unwrap_or(false);
+            let idx = ws.companies.iter().position(|c| c.id == ws.active_company_id).unwrap_or(0);
+            let id = format!("prt_{}", chrono::Utc::now().timestamp_millis());
+            ws.companies[idx].partners.push(tcraft_core::Partner {
+                id: id.clone(),
+                partner_type: tcraft_core::PartnerType::Company,
+                parent_id: None,
+                name: name.to_string(),
+                legal_name: name.to_string(),
+                gstin: gstin.to_uppercase(),
+                pan: String::new(),
+                email: email.to_string(),
+                phone: phone.to_string(),
+                mobile: String::new(),
+                addresses: Vec::new(),
+                tags: Vec::new(),
+                is_customer,
+                is_vendor,
+                is_employee: false,
+                credit_limit: crate::models::Decimal::ZERO,
+                linked_ledger_id: None,
+            });
+            save_workspace(&ws)?;
+            Ok(format!("Created Partner '{}' ({})", name, id))
+        }
+        "list_activities" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            serde_json::to_string_pretty(&comp.scheduled_activities).map_err(|e| e.to_string())
+        }
+        "schedule_activity" => {
+            let summary = args.get("summary").and_then(|v| v.as_str()).ok_or("Missing summary")?;
+            let entity_type = args.get("entity_type").and_then(|v| v.as_str()).unwrap_or("Partner");
+            let entity_id = args.get("entity_id").and_then(|v| v.as_str()).unwrap_or("");
+            let due_date = args.get("due_date").and_then(|v| v.as_str()).unwrap_or("2026-12-31");
+            let idx = ws.companies.iter().position(|c| c.id == ws.active_company_id).unwrap_or(0);
+            let id = format!("act_{}", chrono::Utc::now().timestamp_millis());
+            ws.companies[idx].scheduled_activities.push(tcraft_core::ScheduledActivity {
+                id: id.clone(),
+                entity_type: entity_type.to_string(),
+                entity_id: entity_id.to_string(),
+                activity_type: tcraft_core::ActivityType::Todo,
+                summary: summary.to_string(),
+                due_date: due_date.to_string(),
+                assignee_id: "admin".into(),
+                state: tcraft_core::ActivityState::Planned,
+            });
+            save_workspace(&ws)?;
+            Ok(format!("Scheduled activity '{}' ({})", summary, id))
+        }
+        "list_fixed_assets" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            serde_json::to_string_pretty(&comp.fixed_assets).map_err(|e| e.to_string())
+        }
+        "compute_cash_flow" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            let from = args.get("from_date").and_then(|v| v.as_str()).unwrap_or("2026-04-01");
+            let to = args.get("to_date").and_then(|v| v.as_str()).unwrap_or("2027-03-31");
+            let cf = crate::accounting::compute_cash_flow_statement(comp, from, to, tcraft_accounting::CashFlowMethod::Indirect);
+            serde_json::to_string_pretty(&cf).map_err(|e| e.to_string())
+        }
+        "reconcile_gstr2b" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            let rows = crate::gst::reconcile_gstr2b(comp);
+            serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())
+        }
+        "list_stock_pickings" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            serde_json::to_string_pretty(&comp.stock_pickings).map_err(|e| e.to_string())
+        }
+        "evaluate_reordering_rules" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            let sug = tcraft_inventory::evaluate_reordering_rules(&comp.reordering_rules, &comp.stock_quants, &comp.stock_pickings);
+            serde_json::to_string_pretty(&sug).map_err(|e| e.to_string())
+        }
+        "trace_lot_serial" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            let lot = args.get("lot_code").and_then(|v| v.as_str()).unwrap_or("");
+            let rows = tcraft_inventory::build_lot_traceability_rows(lot, &comp.stock_pickings, &comp.stock_locations);
+            serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())
+        }
+        "list_crm_leads" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            serde_json::to_string_pretty(&comp.crm_leads).map_err(|e| e.to_string())
+        }
+        "compute_crm_forecast" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            let wf = tcraft_crm::weighted_revenue_forecast(&comp.crm_leads);
+            serde_json::to_string_pretty(&json!({ "weighted_forecast": wf })).map_err(|e| e.to_string())
+        }
+        "list_sales_orders" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            serde_json::to_string_pretty(&comp.sales_orders).map_err(|e| e.to_string())
+        }
+        "list_manufacturing_orders" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            serde_json::to_string_pretty(&comp.manufacturing_orders).map_err(|e| e.to_string())
+        }
+        "explode_bom" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            let bom_id = args.get("bom_id").and_then(|v| v.as_str()).unwrap_or("bom_seed_1");
+            let qty = args.get("qty").and_then(|v| v.as_i64()).unwrap_or(1);
+            let rows = tcraft_mrp::explode_bom_multilevel(bom_id, crate::models::Decimal::from(qty), &comp.boms, 5);
+            serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())
+        }
+        "list_purchase_orders" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            serde_json::to_string_pretty(&comp.purchase_orders).map_err(|e| e.to_string())
+        }
+        "compute_three_way_match" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            let rows = tcraft_purchase::compute_three_way_match(&comp.purchase_orders);
+            serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())
+        }
+        "list_hr_employees" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            serde_json::to_string_pretty(&comp.hr_employees).map_err(|e| e.to_string())
+        }
+        "list_expense_claims" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            serde_json::to_string_pretty(&comp.expense_claims).map_err(|e| e.to_string())
+        }
+        "list_projects" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            serde_json::to_string_pretty(&comp.projects).map_err(|e| e.to_string())
+        }
+        "list_helpdesk_tickets" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            serde_json::to_string_pretty(&comp.helpdesk_tickets).map_err(|e| e.to_string())
+        }
+        "list_marketing_campaigns" => {
+            let comp = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or("No company configured")?;
+            serde_json::to_string_pretty(&json!({
+                "email_campaigns": comp.email_campaigns,
+                "sms_campaigns": comp.sms_campaigns,
+            })).map_err(|e| e.to_string())
         }
         "get_ui_settings" => {
             let t = &ws.theme;
@@ -1100,6 +1430,287 @@ fn call_mcp_tool(name: &str, args: &Value) -> Result<String, String> {
                 }
             }))
             .map_err(|e| e.to_string())
+        }
+        "tcinventory_search_parts" => {
+            let q = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            let comp = active_comp(&ws);
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            let matches: Vec<Value> = comp
+                .tcinventory
+                .parts
+                .iter()
+                .filter(|p| {
+                    q.is_empty()
+                        || p.name.to_lowercase().contains(&q)
+                        || p.ipn.to_lowercase().contains(&q)
+                })
+                .map(|p| {
+                    let buildable = tcraft_tcinventory::can_build_quantity(
+                        &p.id,
+                        &comp.tcinventory.boms,
+                        &comp.tcinventory.parts,
+                        |pid| comp.tcinventory.available_qty_for_part(pid, &today),
+                    );
+                    json!({
+                        "id": p.id,
+                        "ipn": p.ipn,
+                        "name": p.name,
+                        "revision": p.revision,
+                        "is_assembly": p.is_assembly,
+                        "is_trackable": p.is_trackable,
+                        "available_qty": comp.tcinventory.available_qty_for_part(&p.id, &today).to_string(),
+                        "can_build_qty": buildable.to_string(),
+                    })
+                })
+                .collect();
+            serde_json::to_string_pretty(&matches).map_err(|e| e.to_string())
+        }
+        "tcinventory_stock_action" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let inst_id = args.get("instance_id").and_then(|v| v.as_str()).unwrap_or("");
+            let qty_str = args.get("quantity").and_then(|v| v.as_str()).unwrap_or("1");
+            let qty = qty_str.parse::<rust_decimal::Decimal>().map_err(|e| e.to_string())?;
+            let notes = args.get("notes").and_then(|v| v.as_str()).unwrap_or("MCP action");
+            let dest = args.get("dest_location_id").and_then(|v| v.as_str()).unwrap_or("");
+            let ts = chrono::Utc::now().to_rfc3339();
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            let comp = active_comp_mut(&mut ws);
+            let tci = &mut comp.tcinventory;
+            match action {
+                "add" => tcraft_tcinventory::add_stock(&mut tci.stock_instances, &mut tci.stock_history, inst_id, qty, notes, "mcp", &ts)?,
+                "take" => tcraft_tcinventory::take_stock(&mut tci.stock_instances, &mut tci.stock_history, inst_id, qty, notes, "mcp", &ts)?,
+                "count" => { let _ = tcraft_tcinventory::count_stock(&mut tci.stock_instances, &mut tci.stock_history, inst_id, qty, &today, notes, "mcp", &ts)?; }
+                "move" => { let _ = tcraft_tcinventory::move_stock(&mut tci.stock_instances, &mut tci.stock_history, inst_id, qty, dest, None, "mcp", &ts)?; }
+                "split" => {
+                    let cid = crate::models::next_unique_id("si");
+                    let _ = tcraft_tcinventory::split_stock(&mut tci.stock_instances, &mut tci.stock_history, inst_id, qty, cid, if dest.is_empty() { None } else { Some(dest.to_string()) }, "mcp", &ts)?;
+                }
+                "serialize" => {
+                    let serials: Vec<String> = args
+                        .get("serials")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                        .unwrap_or_default();
+                    let _ = tcraft_tcinventory::serialize_stock(&mut tci.stock_instances, &mut tci.stock_history, inst_id, &serials, "ser", "mcp", &ts)?;
+                }
+                _ => return Err(format!("Unsupported stock action: {}", action)),
+            }
+            let _ = save_workspace(&ws);
+            Ok(format!("{{\"ok\":true,\"action\":\"{}\",\"instance_id\":\"{}\"}}", action, inst_id))
+        }
+        "tcinventory_create_build" => {
+            let part_id = args.get("part_id").and_then(|v| v.as_str()).unwrap_or("");
+            let qty = args.get("quantity").and_then(|v| v.as_str()).unwrap_or("1").parse::<rust_decimal::Decimal>().map_err(|e| e.to_string())?;
+            let dest = args.get("destination_location_id").and_then(|v| v.as_str()).unwrap_or("loc_fg");
+            let bid = crate::models::next_unique_id("bo");
+            let reference = args.get("reference").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| format!("BO-{}", bid));
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            let comp = active_comp_mut(&mut ws);
+            let (bo, mut lines) = tcraft_tcinventory::create_build_order(
+                tcraft_tcinventory::BuildOrder {
+                    id: bid.clone(),
+                    reference: reference.clone(),
+                    part_id: part_id.to_string(),
+                    destination_location_id: dest.to_string(),
+                    quantity: qty,
+                    status: tcraft_tcinventory::BuildStatus::Production,
+                    created_at: today.clone(),
+                    ..Default::default()
+                },
+                &comp.tcinventory.boms,
+            );
+            let shortages = tcraft_tcinventory::auto_allocate_build(
+                &bid,
+                &mut lines,
+                &mut comp.tcinventory.build_allocations,
+                &comp.tcinventory.boms,
+                &comp.tcinventory.stock_instances,
+                &today,
+            );
+            comp.tcinventory.build_orders.push(bo);
+            comp.tcinventory.build_lines.extend(lines);
+            let _ = save_workspace(&ws);
+            serde_json::to_string_pretty(&json!({
+                "build_id": bid,
+                "reference": reference,
+                "shortages": shortages.iter().map(|(p, q)| json!({"part_id": p, "short_qty": q.to_string()})).collect::<Vec<_>>()
+            })).map_err(|e| e.to_string())
+        }
+        "tcinventory_complete_build" => {
+            let build_id = args.get("build_id").and_then(|v| v.as_str()).unwrap_or("");
+            let output_qty = args.get("output_qty").and_then(|v| v.as_str()).unwrap_or("1").parse::<rust_decimal::Decimal>().map_err(|e| e.to_string())?;
+            let skip_qc = args.get("skip_qc").and_then(|v| v.as_bool()).unwrap_or(false);
+            let out_id = args.get("output_instance_id").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| crate::models::next_unique_id("fg"));
+            let ts = chrono::Utc::now().to_rfc3339();
+            let comp = active_comp_mut(&mut ws);
+            let tci = &mut comp.tcinventory;
+            let b_idx = tci.build_orders.iter().position(|b| b.id == build_id).ok_or_else(|| "Build order not found".to_string())?;
+            let mut bo = tci.build_orders[b_idx].clone();
+            let batch_ref = format!("FG-{}", bo.reference);
+            let posting = tcraft_tcinventory::complete_build_output(
+                &mut bo,
+                &mut tci.build_lines,
+                &mut tci.build_allocations,
+                &mut tci.stock_instances,
+                &mut tci.stock_history,
+                &tci.test_templates,
+                out_id,
+                output_qty,
+                batch_ref,
+                skip_qc,
+                "mcp",
+                &ts,
+            )?;
+            tci.build_orders[b_idx] = bo;
+            let _ = save_workspace(&ws);
+            serde_json::to_string_pretty(&posting).map_err(|e| e.to_string())
+        }
+        "tcinventory_receive_po" => {
+            let po_id = args.get("po_id").and_then(|v| v.as_str()).unwrap_or("");
+            let line_id = args.get("line_id").and_then(|v| v.as_str()).unwrap_or("");
+            let qty = args.get("quantity").and_then(|v| v.as_str()).unwrap_or("1").parse::<rust_decimal::Decimal>().map_err(|e| e.to_string())?;
+            let dest = args.get("destination_location_id").and_then(|v| v.as_str()).unwrap_or("loc_a1");
+            let batch = args.get("batch").and_then(|v| v.as_str()).unwrap_or("BATCH-PO").to_string();
+            let new_id = crate::models::next_unique_id("si");
+            let ts = chrono::Utc::now().to_rfc3339();
+            let comp = active_comp_mut(&mut ws);
+            let tci = &mut comp.tcinventory;
+            let po = tci.purchase_orders.iter_mut().find(|p| p.id == po_id).ok_or_else(|| "PO not found".to_string())?;
+            let created = tcraft_tcinventory::receive_po_line(po, line_id, qty, dest, batch, None, new_id, &mut tci.stock_instances, &mut tci.stock_history, "mcp", &ts)?;
+            let _ = save_workspace(&ws);
+            Ok(format!("{{\"ok\":true,\"stock_instance_id\":\"{}\"}}", created))
+        }
+        "tcinventory_ship_so" => {
+            let so_id = args.get("so_id").and_then(|v| v.as_str()).unwrap_or("");
+            let sh_id = args.get("shipment_id").and_then(|v| v.as_str()).unwrap_or("");
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            let ts = chrono::Utc::now().to_rfc3339();
+            let comp = active_comp_mut(&mut ws);
+            let tci = &mut comp.tcinventory;
+            let so = tci.sales_orders.iter_mut().find(|s| s.id == so_id).ok_or_else(|| "SO not found".to_string())?;
+            let lines = tcraft_tcinventory::complete_sales_shipment(so, sh_id, &today, &mut tci.stock_instances, &mut tci.stock_history, "mcp", &ts)?;
+            let _ = save_workspace(&ws);
+            serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "invoiceable_lines": lines.iter().map(|(p, q, r)| json!({"part_id": p, "qty": q.to_string(), "unit_price": r.to_string()})).collect::<Vec<_>>()
+            })).map_err(|e| e.to_string())
+        }
+        "tcproject_list_projects" => {
+            let comp = active_comp(&ws);
+            let list: Vec<Value> = comp
+                .tcproject
+                .projects
+                .iter()
+                .map(|p| {
+                    let fin = tcraft_tcproject::compute_project_financials(
+                        &p.id,
+                        &comp.tcproject.budgets,
+                        &comp.tcproject.time_entries,
+                        &comp.tcproject.cost_entries,
+                    );
+                    json!({
+                        "id": p.id,
+                        "name": p.name,
+                        "path": p.pathstring,
+                        "health": p.health.label(),
+                        "budget_planned": fin.total_planned.to_string(),
+                        "budget_spent": fin.total_spent.to_string(),
+                        "burn_pct": fin.spent_ratio_pct.to_string(),
+                        "unbilled": fin.unbilled_amount.to_string(),
+                    })
+                })
+                .collect();
+            serde_json::to_string_pretty(&list).map_err(|e| e.to_string())
+        }
+        "tcproject_upsert_work_package" => {
+            let pid = args.get("project_id").and_then(|v| v.as_str()).unwrap_or("");
+            let subject = args.get("subject").and_then(|v| v.as_str()).unwrap_or("New Task");
+            let est = args.get("estimated_hours").and_then(|v| v.as_str()).unwrap_or("8").parse::<rust_decimal::Decimal>().unwrap_or(rust_decimal::Decimal::from(8));
+            let done = args.get("done_ratio").and_then(|v| v.as_str()).unwrap_or("0").parse::<rust_decimal::Decimal>().unwrap_or(rust_decimal::Decimal::ZERO);
+            let wp_id = args.get("id").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| crate::models::next_unique_id("wp"));
+            let comp = active_comp_mut(&mut ws);
+            if let Some(existing) = comp.tcproject.work_packages.iter_mut().find(|w| w.id == wp_id) {
+                existing.subject = subject.to_string();
+                existing.estimated_hours = est;
+                existing.done_ratio = done;
+            } else {
+                comp.tcproject.work_packages.push(tcraft_tcproject::WorkPackage {
+                    id: wp_id.clone(),
+                    project_id: pid.to_string(),
+                    subject: subject.to_string(),
+                    estimated_hours: est,
+                    remaining_hours: est,
+                    done_ratio: done,
+                    ..Default::default()
+                });
+            }
+            tcraft_tcproject::rollup_parent_work_packages(&mut comp.tcproject.work_packages);
+            let _ = save_workspace(&ws);
+            Ok(format!("{{\"ok\":true,\"wp_id\":\"{}\"}}", wp_id))
+        }
+        "tcproject_reschedule_gantt" => {
+            let comp = active_comp_mut(&mut ws);
+            let summary = tcraft_tcproject::reschedule_and_compute_cpm(
+                &mut comp.tcproject.work_packages,
+                &comp.tcproject.relations,
+                &comp.tcproject.calendar,
+            );
+            tcraft_tcproject::rollup_parent_work_packages(&mut comp.tcproject.work_packages);
+            let _ = save_workspace(&ws);
+            serde_json::to_string_pretty(&json!({
+                "rescheduled_count": summary.rescheduled_count,
+                "critical_ids": summary.critical_ids,
+                "project_finish_date": summary.project_finish_date,
+            })).map_err(|e| e.to_string())
+        }
+        "tcproject_log_time_or_cost" => {
+            let pid = args.get("project_id").and_then(|v| v.as_str()).unwrap_or("");
+            let wp_id = args.get("wp_id").and_then(|v| v.as_str()).unwrap_or("");
+            let emp_id = args.get("employee_id").and_then(|v| v.as_str()).unwrap_or("emp_1");
+            let hours = args.get("hours").and_then(|v| v.as_str()).unwrap_or("1").parse::<rust_decimal::Decimal>().map_err(|e| e.to_string())?;
+            let activity = args.get("activity_name").and_then(|v| v.as_str()).unwrap_or("Project Work");
+            let billable = args.get("billable").and_then(|v| v.as_bool()).unwrap_or(true);
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            let comp = active_comp_mut(&mut ws);
+            let rate = tcraft_tcproject::resolve_hourly_rate(&comp.tcproject.hourly_rates, emp_id, pid, &today);
+            let tid = crate::models::next_unique_id("te");
+            comp.tcproject.time_entries.push(tcraft_tcproject::TimeEntry {
+                id: tid.clone(),
+                project_id: pid.to_string(),
+                wp_id: wp_id.to_string(),
+                employee_id: emp_id.to_string(),
+                activity_name: activity.to_string(),
+                spent_on: today,
+                hours,
+                rate,
+                billable,
+                ..Default::default()
+            });
+            let _ = save_workspace(&ws);
+            Ok(format!("{{\"ok\":true,\"entry_id\":\"{}\",\"rate\":\"{}\"}}", tid, rate))
+        }
+        "tcproject_bill_unbilled_entries" => {
+            let pid = args.get("project_id").and_then(|v| v.as_str()).unwrap_or("");
+            let comp = active_comp(&ws);
+            let lines = tcraft_tcproject::build_billable_invoice_lines(
+                pid,
+                &comp.tcproject.time_entries,
+                &comp.tcproject.cost_entries,
+                &comp.tcproject.cost_types,
+            );
+            serde_json::to_string_pretty(&lines).map_err(|e| e.to_string())
+        }
+        "tcproject_sprint_burndown" => {
+            let vid = args.get("version_id").and_then(|v| v.as_str()).unwrap_or("");
+            let comp = active_comp(&ws);
+            let ver = comp.tcproject.versions.iter().find(|v| v.id == vid).ok_or_else(|| "Version not found".to_string())?;
+            let pts = tcraft_tcproject::compute_sprint_burndown(ver, &comp.tcproject.work_packages);
+            serde_json::to_string_pretty(&pts).map_err(|e| e.to_string())
         }
         _ => Err(format!("Unknown tool: {}", name)),
     }

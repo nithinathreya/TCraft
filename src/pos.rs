@@ -1,7 +1,7 @@
 use crate::gst::{compute_line_gst, round2};
 use crate::models::{
-    BankTransactionType, Company, DrCr, EditLogEntry, StockItem, Voucher, VoucherItemLine,
-    VoucherLedgerEntry, VoucherMode, VoucherType,
+    dec, BankTransactionType, Company, Decimal, DrCr, EditLogEntry, StockItem, Voucher,
+    VoucherItemLine, VoucherLedgerEntry, VoucherMode, VoucherType,
 };
 use serde::{Deserialize, Serialize};
 
@@ -11,38 +11,38 @@ pub struct PosCartLine {
     pub item_name: String,
     pub hsn_sac: String,
     pub unit: String,
-    pub qty: f64,
-    pub rate: f64,
-    pub discount_pct: f64,
-    pub gst_rate: f64,
+    pub qty: Decimal,
+    pub rate: Decimal,
+    pub discount_pct: Decimal,
+    pub gst_rate: Decimal,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PosCartTotals {
-    pub subtotal: f64,
-    pub discount_total: f64,
-    pub taxable_total: f64,
-    pub cgst_total: f64,
-    pub sgst_total: f64,
-    pub igst_total: f64,
-    pub grand_total: f64,
+    pub subtotal: Decimal,
+    pub discount_total: Decimal,
+    pub taxable_total: Decimal,
+    pub cgst_total: Decimal,
+    pub sgst_total: Decimal,
+    pub igst_total: Decimal,
+    pub grand_total: Decimal,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PosTender {
-    pub cash_amount: f64,
-    pub upi_amount: f64,
-    pub card_amount: f64,
-    pub credit_note_amount: f64,
+    pub cash_amount: Decimal,
+    pub upi_amount: Decimal,
+    pub card_amount: Decimal,
+    pub credit_note_amount: Decimal,
 }
 
 impl PosTender {
-    pub fn total_tendered(&self) -> f64 {
+    pub fn total_tendered(&self) -> Decimal {
         round2(
-            self.cash_amount.max(0.0)
-                + self.upi_amount.max(0.0)
-                + self.card_amount.max(0.0)
-                + self.credit_note_amount.max(0.0),
+            self.cash_amount.max(Decimal::ZERO)
+                + self.upi_amount.max(Decimal::ZERO)
+                + self.card_amount.max(Decimal::ZERO)
+                + self.credit_note_amount.max(Decimal::ZERO),
         )
     }
 }
@@ -63,22 +63,22 @@ pub struct PosShiftSession {
     pub cashier_username: String,
     pub opened_at: String,
     pub closed_at: Option<String>,
-    pub opening_float: f64,
-    pub cash_sales: f64,
-    pub upi_sales: f64,
-    pub card_sales: f64,
-    pub cash_refunds: f64,
+    pub opening_float: Decimal,
+    pub cash_sales: Decimal,
+    pub upi_sales: Decimal,
+    pub card_sales: Decimal,
+    pub cash_refunds: Decimal,
     pub bills_count: usize,
-    pub counted_closing_cash: Option<f64>,
+    pub counted_closing_cash: Option<Decimal>,
     pub is_open: bool,
 }
 
 impl PosShiftSession {
-    pub fn expected_closing_cash(&self) -> f64 {
+    pub fn expected_closing_cash(&self) -> Decimal {
         round2(self.opening_float + self.cash_sales - self.cash_refunds)
     }
 
-    pub fn cash_variance(&self) -> Option<f64> {
+    pub fn cash_variance(&self) -> Option<Decimal> {
         self.counted_closing_cash
             .map(|counted| round2(counted - self.expected_closing_cash()))
     }
@@ -104,14 +104,35 @@ pub fn lookup_stock_item_by_barcode<'a>(
         })
 }
 
+#[derive(Debug, Clone)]
+pub enum BarcodeLookupResult {
+    Local(StockItem),
+    OpenFoodFacts(crate::openfoodfacts_lookup::OpenFoodFactsProduct),
+}
+
+/// Look up a barcode in local company stock first, falling back to Open Food Facts (`in.openfoodfacts.org`).
+pub fn lookup_barcode_with_openfoodfacts(
+    company: &Company,
+    code: &str,
+) -> Result<Option<BarcodeLookupResult>, String> {
+    if let Some(local) = lookup_stock_item_by_barcode(company, code) {
+        return Ok(Some(BarcodeLookupResult::Local(local.clone())));
+    }
+    match crate::openfoodfacts_lookup::lookup_barcode_or_name(code)? {
+        Some(prod) => Ok(Some(BarcodeLookupResult::OpenFoodFacts(prod))),
+        None => Ok(None),
+    }
+}
+
 pub fn compute_pos_cart_totals(lines: &[PosCartLine], inter_state: bool) -> PosCartTotals {
     let mut tot = PosCartTotals::default();
+    let hundred = Decimal::from(100);
     for line in lines {
-        let gross = round2(line.qty.max(0.0) * line.rate.max(0.0));
-        let disc = round2(gross * (line.discount_pct.clamp(0.0, 100.0) / 100.0));
+        let gross = round2(line.qty.max(Decimal::ZERO) * line.rate.max(Decimal::ZERO));
+        let disc = round2(gross * (line.discount_pct.clamp(Decimal::ZERO, hundred) / hundred));
         let taxable = round2(gross - disc);
         let (_, cgst, sgst, igst, _, _) =
-            compute_line_gst(line.qty, line.rate, line.discount_pct, line.gst_rate, 0.0, inter_state, true);
+            compute_line_gst(line.qty, line.rate, line.discount_pct, line.gst_rate, Decimal::ZERO, inter_state, true);
         tot.subtotal = round2(tot.subtotal + gross);
         tot.discount_total = round2(tot.discount_total + disc);
         tot.taxable_total = round2(tot.taxable_total + taxable);
@@ -123,18 +144,18 @@ pub fn compute_pos_cart_totals(lines: &[PosCartLine], inter_state: bool) -> PosC
     tot
 }
 
-pub fn compute_tender_change_due(grand_total: f64, tender: &PosTender) -> Result<f64, String> {
+pub fn compute_tender_change_due(grand_total: Decimal, tender: &PosTender) -> Result<Decimal, String> {
     let total_paid = tender.total_tendered();
-    if total_paid + 0.01 < grand_total {
+    if total_paid + dec(0.01) < grand_total {
         return Err(format!(
             "Tendered ₹ {:.2} is less than bill total ₹ {:.2}",
             total_paid, grand_total
         ));
     }
-    Ok(round2((total_paid - grand_total).max(0.0)))
+    Ok(round2((total_paid - grand_total).max(Decimal::ZERO)))
 }
 
-pub fn open_pos_shift(cashier: &str, opening_float: f64) -> PosShiftSession {
+pub fn open_pos_shift(cashier: &str, opening_float: Decimal) -> PosShiftSession {
     let now = chrono::Local::now();
     PosShiftSession {
         id: format!("shift_{}", now.timestamp_millis()),
@@ -145,19 +166,19 @@ pub fn open_pos_shift(cashier: &str, opening_float: f64) -> PosShiftSession {
         },
         opened_at: now.format("%Y-%m-%d %H:%M").to_string(),
         closed_at: None,
-        opening_float: round2(opening_float.max(0.0)),
-        cash_sales: 0.0,
-        upi_sales: 0.0,
-        card_sales: 0.0,
-        cash_refunds: 0.0,
+        opening_float: round2(opening_float.max(Decimal::ZERO)),
+        cash_sales: Decimal::ZERO,
+        upi_sales: Decimal::ZERO,
+        card_sales: Decimal::ZERO,
+        cash_refunds: Decimal::ZERO,
         bills_count: 0,
         counted_closing_cash: None,
         is_open: true,
     }
 }
 
-pub fn close_pos_shift(shift: &mut PosShiftSession, counted_cash: f64) {
-    shift.counted_closing_cash = Some(round2(counted_cash.max(0.0)));
+pub fn close_pos_shift(shift: &mut PosShiftSession, counted_cash: Decimal) {
+    shift.counted_closing_cash = Some(round2(counted_cash.max(Decimal::ZERO)));
     shift.closed_at = Some(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
     shift.is_open = false;
 }
@@ -172,12 +193,12 @@ pub fn post_pos_sale_voucher(
     inter_state: bool,
     cashier: &str,
     active_shift: Option<&mut PosShiftSession>,
-) -> Result<(Voucher, f64), String> {
+) -> Result<(Voucher, Decimal), String> {
     if lines.is_empty() {
         return Err("POS cart is empty".into());
     }
     let totals = compute_pos_cart_totals(lines, inter_state);
-    if totals.grand_total <= 0.0 {
+    if totals.grand_total <= Decimal::ZERO {
         return Err("POS bill total must be greater than zero".into());
     }
     let change_due = compute_tender_change_due(totals.grand_total, tender)?;
@@ -219,13 +240,14 @@ pub fn post_pos_sale_voucher(
         .map(|l| l.id.clone())
         .unwrap_or_else(|| "l_igst".into());
 
+    let eps = dec(0.001);
     let mut entries = Vec::new();
     // Net cash kept after giving change
-    let net_cash = round2((tender.cash_amount - change_due).max(0.0));
+    let net_cash = round2((tender.cash_amount - change_due).max(Decimal::ZERO));
     let digital = round2(tender.upi_amount + tender.card_amount);
     let credit_note = round2(tender.credit_note_amount);
 
-    if net_cash > 0.001 {
+    if net_cash > eps {
         entries.push(VoucherLedgerEntry {
             ledger_id: cash_ledger_id.clone(),
             drcr: DrCr::Dr,
@@ -233,7 +255,7 @@ pub fn post_pos_sale_voucher(
             cost_centre: String::new(),
         });
     }
-    if digital > 0.001 {
+    if digital > eps {
         entries.push(VoucherLedgerEntry {
             ledger_id: bank_ledger_id.clone(),
             drcr: DrCr::Dr,
@@ -241,7 +263,7 @@ pub fn post_pos_sale_voucher(
             cost_centre: String::new(),
         });
     }
-    if credit_note > 0.001 {
+    if credit_note > eps {
         entries.push(VoucherLedgerEntry {
             ledger_id: party_ledger_id.to_string(),
             drcr: DrCr::Dr,
@@ -251,9 +273,9 @@ pub fn post_pos_sale_voucher(
     }
 
     // Balance rounding delta if needed
-    let dr_sum: f64 = entries.iter().map(|e| e.amount).sum();
+    let dr_sum: Decimal = entries.iter().map(|e| e.amount).sum();
     let delta = round2(totals.grand_total - dr_sum);
-    if delta.abs() >= 0.01 {
+    if delta.abs() >= dec(0.01) {
         if let Some(first) = entries.first_mut() {
             first.amount = round2(first.amount + delta);
         } else {
@@ -272,7 +294,7 @@ pub fn post_pos_sale_voucher(
         amount: totals.taxable_total,
         cost_centre: String::new(),
     });
-    if totals.cgst_total > 0.001 {
+    if totals.cgst_total > eps {
         entries.push(VoucherLedgerEntry {
             ledger_id: cgst_id,
             drcr: DrCr::Cr,
@@ -280,7 +302,7 @@ pub fn post_pos_sale_voucher(
             cost_centre: String::new(),
         });
     }
-    if totals.sgst_total > 0.001 {
+    if totals.sgst_total > eps {
         entries.push(VoucherLedgerEntry {
             ledger_id: sgst_id,
             drcr: DrCr::Cr,
@@ -288,7 +310,7 @@ pub fn post_pos_sale_voucher(
             cost_centre: String::new(),
         });
     }
-    if totals.igst_total > 0.001 {
+    if totals.igst_total > eps {
         entries.push(VoucherLedgerEntry {
             ledger_id: igst_id,
             drcr: DrCr::Cr,
@@ -301,7 +323,7 @@ pub fn post_pos_sale_voucher(
         .iter()
         .map(|l| {
             let (taxable, cgst, sgst, igst, cess, line_total) =
-                compute_line_gst(l.qty, l.rate, l.discount_pct, l.gst_rate, 0.0, inter_state, company.features.enable_gst);
+                compute_line_gst(l.qty, l.rate, l.discount_pct, l.gst_rate, Decimal::ZERO, inter_state, company.features.enable_gst);
             VoucherItemLine {
                 stock_item_id: l.item_id.clone(),
                 description: l.item_name.clone(),
@@ -350,7 +372,7 @@ pub fn post_pos_sale_voucher(
         total_cgst: totals.cgst_total,
         total_sgst: totals.sgst_total,
         total_igst: totals.igst_total,
-        total_cess: 0.0,
+        total_cess: Decimal::ZERO,
         grand_total: totals.grand_total,
         narration: format!(
             "POS Sale by {} ({}) | Cash: ₹{:.2}, UPI: ₹{:.2}, Card: ₹{:.2}, Change: ₹{:.2}",
@@ -365,14 +387,15 @@ pub fn post_pos_sale_voucher(
         reconciled_date: None,
         bank_ref: String::new(),
         bill_allocations: Vec::new(),
-        bank_tx_type: if tender.upi_amount > 0.0 {
+        bank_tx_type: if tender.upi_amount > Decimal::ZERO {
             BankTransactionType::EFundTransfer
-        } else if tender.card_amount > 0.0 {
+        } else if tender.card_amount > Decimal::ZERO {
             BankTransactionType::Card
         } else {
             BankTransactionType::Cash
         },
-        round_off: 0.0,
+        round_off: Decimal::ZERO,
+        ..Default::default()
     };
 
     company.vouchers.push(v.clone());
@@ -406,31 +429,31 @@ mod tests {
     fn test_pos_cart_tender_and_shift_reconciliation() {
         let mut ws = create_default_workspace();
         let comp = &mut ws.companies[0];
-        let mut shift = open_pos_shift("cashier1", 5000.0);
+        let mut shift = open_pos_shift("cashier1", dec(5000.0));
 
         let lines = vec![PosCartLine {
             item_id: "i1".into(),
             item_name: "Laptop Pro".into(),
             hsn_sac: "8471".into(),
             unit: "Nos".into(),
-            qty: 2.0,
-            rate: 1000.0,
-            discount_pct: 10.0,
-            gst_rate: 18.0,
+            qty: dec(2.0),
+            rate: dec(1000.0),
+            discount_pct: dec(10.0),
+            gst_rate: dec(18.0),
         }];
         let totals = compute_pos_cart_totals(&lines, false);
-        assert_eq!(totals.subtotal, 2000.0);
-        assert_eq!(totals.discount_total, 200.0);
-        assert_eq!(totals.taxable_total, 1800.0);
-        assert_eq!(totals.cgst_total, 162.0);
-        assert_eq!(totals.sgst_total, 162.0);
-        assert_eq!(totals.grand_total, 2124.0);
+        assert_eq!(totals.subtotal, dec(2000.0));
+        assert_eq!(totals.discount_total, dec(200.0));
+        assert_eq!(totals.taxable_total, dec(1800.0));
+        assert_eq!(totals.cgst_total, dec(162.0));
+        assert_eq!(totals.sgst_total, dec(162.0));
+        assert_eq!(totals.grand_total, dec(2124.0));
 
         let tender = PosTender {
-            cash_amount: 1200.0,
-            upi_amount: 1000.0,
-            card_amount: 0.0,
-            credit_note_amount: 0.0,
+            cash_amount: dec(1200.0),
+            upi_amount: dec(1000.0),
+            card_amount: Decimal::ZERO,
+            credit_note_amount: Decimal::ZERO,
         };
         let (v, change) = post_pos_sale_voucher(
             comp,
@@ -444,14 +467,14 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(change, 76.0);
-        let dr: f64 = v.entries.iter().filter(|e| e.drcr == DrCr::Dr).map(|e| e.amount).sum();
-        let cr: f64 = v.entries.iter().filter(|e| e.drcr == DrCr::Cr).map(|e| e.amount).sum();
-        assert!((dr - cr).abs() < 0.01);
+        assert_eq!(change, dec(76.0));
+        let dr: Decimal = v.entries.iter().filter(|e| e.drcr == DrCr::Dr).map(|e| e.amount).sum();
+        let cr: Decimal = v.entries.iter().filter(|e| e.drcr == DrCr::Cr).map(|e| e.amount).sum();
+        assert!((dr - cr).abs() < dec(0.01));
         assert_eq!(shift.bills_count, 1);
-        assert_eq!(shift.expected_closing_cash(), 5000.0 + 1124.0);
-        close_pos_shift(&mut shift, 6124.0);
-        assert_eq!(shift.cash_variance(), Some(0.0));
+        assert_eq!(shift.expected_closing_cash(), dec(5000.0 + 1124.0));
+        close_pos_shift(&mut shift, dec(6124.0));
+        assert_eq!(shift.cash_variance(), Some(Decimal::ZERO));
         assert!(!shift.is_open);
 
         // Verify barcode lookup on seeded stock item

@@ -2,6 +2,26 @@
 
 All notable changes to **TCraft** are documented in this file.
 
+## [0.0.9-alpha] - 2026-12-14
+
+### Added
+- **Consolidated ERP Modular Crates (`app/crates/`)**: Organized ERP domains into dedicated workspace crates (`tcraft-core`, `tcraft-accounting`, `tcraft-inventory`, `tcraft-purchase`, `tcraft-crm`, `tcraft-sales`, `tcraft-pos`, `tcraft-mrp`, `tcraft-hr`, `tcraft-projects`, `tcraft-marketing`, `tcraft-erp-ui`, `tcraft-acct-parity`, `tcraft-tcinventory`, `tcraft-tcproject`) with pure `rust_decimal::Decimal` precision.
+- **Scoped ERP Design System (`tcraft-erp-ui`)**: Added Light & Dark Plum/Teal/Pastel KPI theming via `with_erp_theme`, interactive **company-switcher dropdown** in the ERP top navbar, compact **3-group dropdown menus** for **Inventory & WMS** and **Projects & Ops**, and a compact pixel-aligned 7-column visual calendar (`erp_calendar_view`) with `Month`/`Week`/`Day` modes.
+- **Accounting & Statutory Parity (`tcraft-acct-parity`)**: Added 28 parity modules covering voucher classes, credit/MSME limits, scenarios, funds/cash flow projections, forex adjustments, dual UoM, price lists, job work (ITC-04), GST recon/annual, TDS FVU, single/daily bank payment limits, EPF ECR/ESIC/PT/IT payroll statutory, edit-log diff, cross-search, backup recovery, and cheque printing.
+- **Full Encrypted SMTP & Modern Email Composer (`tcraft-marketing`, `ERP Settings`)**: Added pure-`tokio-rustls`/`rustls` STARTTLS (587) & SSL/TLS (465) email delivery with `AUTH PLAIN`/`AUTH LOGIN`, MIME `multipart/alternative` builder, one-click provider presets (`Gmail`, `Outlook/M365`, `Yahoo`, `Zoho`, `iCloud`, `AWS SES`, `Custom`) inside **ERP → ERP Settings**, and a modern two-pane Email Composer with Desktop/Mobile preview and A/B subject testing.
+- **TCinventory Suite (`tcraft-tcinventory`)**: Added hierarchical part categories & BOMs (DFS cycle check, SHA-256 checksum, live `can_build_quantity`, QC templates), stock location tree & exact `StockStatus` codes (`10..=85`) with serialized/bulk mutations & audit trail, FEFO/FIFO build orders with QC gate & exact unit costing, supplier price breaks, partial PO receipts, multi-shipment SOs, RMA returns, transfers, QR barcode parser, 3 SQLite index tables, 6 MCP tools, and fully inline-editable UI screens.
+- **TCProject Suite (`tcraft-tcproject`)**: Added hierarchical projects & work packages with role-gated workflow transitions & journal diffs, bottom-up rollups, 11-type dependency relations with cycle check, working-day calendar, procedural `egui::Painter` Gantt/CPM auto-scheduler, effective-dated rates, budgets & GST invoice bridge, WIP-limited agile Kanban boards, sprints/burndown, timeboxed meetings, 2 SQLite index tables, 6 MCP tools, and a modern 3-zone inline-editable UI with slide-over Inspector.
+- **Open Food Facts Barcode Lookup**: Integrated API lookup via `openfoodfacts-rust` into product/master management.
+
+### Fixed & Changed
+- **ERP Settings Consolidation**: Moved ERP configuration (SMTP Setup, RBAC/MFA/Record Rules) under **ERP → ERP Settings**.
+- **Company Switcher in ERP Navbar**: Converted the static company label in `erp_top_navbar` into an interactive company-switcher dropdown.
+- **Calendar UI/UX**: Rebuilt `erp_calendar_view` with exact pixel-aligned cell geometry, 4–6 dynamic week rows, clipped single-line event pills, tooltips, and matched-height filter sidebar.
+- **ERP UI Editability & Button Fixes**: Audited and fixed Add/New buttons and inline persistence across HR, Projects, Inventory, PO/SO/RMA/Transfers, Pricing, CRM, Sales, Purchase, MRP, and Marketing, backed by headless `egui` pointer-click tests.
+- **Zero Forbidden References**: Verified zero legacy competitor references across `app/src/` and `app/crates/`.
+
+---
+
 ## [0.0.8-alpha] - 2026-12-09
 
 ### Added

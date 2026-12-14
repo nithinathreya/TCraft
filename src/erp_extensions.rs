@@ -5,7 +5,7 @@
 use crate::accounting::{compute_financials, compute_stock_summary, ledger_closing_balance};
 use crate::bill_allocation::{get_payables_ageing_report, get_receivables_ageing_report};
 use crate::gst::round2;
-use crate::models::{Company, DrCr, TdsTcsEntry};
+use crate::models::{dec, Company, Decimal, DrCr, TdsTcsEntry};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
@@ -13,28 +13,30 @@ pub struct OverdueInterestRow {
     pub ledger_name: String,
     pub bill_name: String,
     pub is_receivable: bool,
-    pub principal: f64,
+    pub principal: Decimal,
     pub days_overdue: i64,
-    pub interest_amount: f64,
+    pub interest_amount: Decimal,
 }
 
 /// Computes simple daily overdue interest (`principal * rate% * days / 365`) on pending bills.
 pub fn compute_overdue_interest(
     company: &Company,
-    annual_rate_pct: f64,
+    annual_rate_pct: Decimal,
     as_of_date: &str,
 ) -> Vec<OverdueInterestRow> {
     let mut rows = Vec::new();
+    let hundred = Decimal::from(100);
+    let days_year = Decimal::from(365);
     for (is_recv, list) in [
         (true, get_receivables_ageing_report(company, as_of_date)),
         (false, get_payables_ageing_report(company, as_of_date)),
     ] {
         for led in list {
             for b in led.bills {
-                if b.days_overdue > 0 && b.pending_amount > 0.01 {
+                if b.days_overdue > 0 && b.pending_amount > dec(0.01) {
                     let interest = round2(
-                        b.pending_amount * (annual_rate_pct / 100.0) * (b.days_overdue as f64)
-                            / 365.0,
+                        b.pending_amount * (annual_rate_pct / hundred) * Decimal::from(b.days_overdue)
+                            / days_year,
                     );
                     rows.push(OverdueInterestRow {
                         ledger_name: led.ledger_name.clone(),
@@ -57,21 +59,22 @@ pub struct BudgetVarianceRow {
     pub budget_name: String,
     pub target: String,
     pub period: String,
-    pub budgeted: f64,
-    pub actual: f64,
-    pub variance: f64,
-    pub utilization_pct: f64,
+    pub budgeted: Decimal,
+    pub actual: Decimal,
+    pub variance: Decimal,
+    pub utilization_pct: Decimal,
 }
 
 /// Compares configured budgets against actual ledger/group closing balances.
 pub fn compute_budget_variance(company: &Company) -> Vec<BudgetVarianceRow> {
     let fin = compute_financials(company, false);
+    let hundred = Decimal::from(100);
     company
         .budgets
         .iter()
         .map(|b| {
             let t = b.target_ledger_or_group.trim();
-            let actual: f64 = fin
+            let actual: Decimal = fin
                 .trial_balance
                 .iter()
                 .filter(|lb| {
@@ -81,10 +84,10 @@ pub fn compute_budget_variance(company: &Company) -> Vec<BudgetVarianceRow> {
                 .sum();
             let actual = round2(actual);
             let variance = round2(b.budgeted_amount - actual);
-            let utilization_pct = if b.budgeted_amount > 0.0 {
-                round2((actual / b.budgeted_amount) * 100.0)
+            let utilization_pct = if b.budgeted_amount > Decimal::ZERO {
+                round2((actual / b.budgeted_amount) * hundred)
             } else {
-                0.0
+                Decimal::ZERO
             };
             BudgetVarianceRow {
                 budget_name: b.name.clone(),
@@ -100,8 +103,8 @@ pub fn compute_budget_variance(company: &Company) -> Vec<BudgetVarianceRow> {
 }
 
 /// Computes Cost Centre-wise Dr/Cr totals from all active vouchers.
-pub fn compute_cost_centre_summary(company: &Company) -> Vec<(String, f64, f64, f64)> {
-    let mut map: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+pub fn compute_cost_centre_summary(company: &Company) -> Vec<(String, Decimal, Decimal, Decimal)> {
+    let mut map: BTreeMap<String, (Decimal, Decimal)> = BTreeMap::new();
     for v in &company.vouchers {
         if v.is_cancelled || v.is_optional {
             continue;
@@ -111,7 +114,7 @@ pub fn compute_cost_centre_summary(company: &Company) -> Vec<(String, f64, f64, 
             if cc.is_empty() {
                 continue;
             }
-            let entry = map.entry(cc.to_string()).or_insert((0.0, 0.0));
+            let entry = map.entry(cc.to_string()).or_insert((Decimal::ZERO, Decimal::ZERO));
             match e.drcr {
                 DrCr::Dr => entry.0 += e.amount,
                 DrCr::Cr => entry.1 += e.amount,
@@ -124,30 +127,30 @@ pub fn compute_cost_centre_summary(company: &Company) -> Vec<(String, f64, f64, 
 }
 
 /// Computes TDS/TCS deduction rate (enforcing Sec 206AA 20% rate if PAN is missing for TDS).
-pub fn compute_tds_tcs_tax(gross: f64, base_rate_pct: f64, pan: &str, is_tcs: bool) -> (f64, f64) {
+pub fn compute_tds_tcs_tax(gross: Decimal, base_rate_pct: Decimal, pan: &str, is_tcs: bool) -> (Decimal, Decimal) {
     let eff_rate = if !is_tcs && pan.trim().len() != 10 {
-        base_rate_pct.max(20.0)
+        base_rate_pct.max(Decimal::from(20))
     } else {
-        base_rate_pct.max(0.0)
+        base_rate_pct.max(Decimal::ZERO)
     };
-    let tax = round2(gross.max(0.0) * eff_rate / 100.0);
+    let tax = round2(gross.max(Decimal::ZERO) * eff_rate / Decimal::from(100));
     (eff_rate, tax)
 }
 
 #[derive(Debug, Clone)]
 pub struct TdsTcsSummary {
-    pub tds_total: f64,
-    pub tds_pending: f64,
-    pub tcs_total: f64,
-    pub tcs_pending: f64,
+    pub tds_total: Decimal,
+    pub tds_pending: Decimal,
+    pub tcs_total: Decimal,
+    pub tcs_pending: Decimal,
 }
 
 pub fn compute_tds_tcs_summary(entries: &[TdsTcsEntry]) -> TdsTcsSummary {
     let mut s = TdsTcsSummary {
-        tds_total: 0.0,
-        tds_pending: 0.0,
-        tcs_total: 0.0,
-        tcs_pending: 0.0,
+        tds_total: Decimal::ZERO,
+        tds_pending: Decimal::ZERO,
+        tcs_total: Decimal::ZERO,
+        tcs_pending: Decimal::ZERO,
     };
     for e in entries {
         if e.is_tcs {
@@ -168,9 +171,9 @@ pub fn compute_tds_tcs_summary(entries: &[TdsTcsEntry]) -> TdsTcsSummary {
 #[derive(Debug, Clone)]
 pub struct ReorderAlert {
     pub item_name: String,
-    pub closing_qty: f64,
-    pub reorder_level: f64,
-    pub shortage: f64,
+    pub closing_qty: Decimal,
+    pub reorder_level: Decimal,
+    pub shortage: Decimal,
 }
 
 pub fn compute_reorder_alerts(company: &Company) -> Vec<ReorderAlert> {
@@ -178,7 +181,7 @@ pub fn compute_reorder_alerts(company: &Company) -> Vec<ReorderAlert> {
     let mut alerts = Vec::new();
     for row in stock {
         if let Some(&min_qty) = company.reorder_levels.get(&row.item_id) {
-            if min_qty > 0.0 && row.closing_qty < min_qty {
+            if min_qty > Decimal::ZERO && row.closing_qty < min_qty {
                 alerts.push(ReorderAlert {
                     item_name: row.name,
                     closing_qty: round2(row.closing_qty),
@@ -221,9 +224,9 @@ pub fn verify_and_repair_company_data(company: &mut Company) -> DataIntegrityRep
         if v.is_cancelled || v.is_optional || v.entries.is_empty() {
             continue;
         }
-        let dr: f64 = v.entries.iter().filter(|e| e.drcr == DrCr::Dr).map(|e| e.amount).sum();
-        let cr: f64 = v.entries.iter().filter(|e| e.drcr == DrCr::Cr).map(|e| e.amount).sum();
-        if (dr - cr).abs() > 0.05 {
+        let dr: Decimal = v.entries.iter().filter(|e| e.drcr == DrCr::Dr).map(|e| e.amount).sum();
+        let cr: Decimal = v.entries.iter().filter(|e| e.drcr == DrCr::Cr).map(|e| e.amount).sum();
+        if (dr - cr).abs() > dec(0.05) {
             unbalanced_vouchers.push(v.voucher_number.clone());
         }
     }
@@ -274,10 +277,10 @@ mod tests {
         let mut comp = ws.companies[0].clone();
 
         // 1. TDS Sec 206AA missing PAN -> 20%
-        let (rate_nopan, tax_nopan) = compute_tds_tcs_tax(50_000.0, 10.0, "", false);
-        assert_eq!((rate_nopan, tax_nopan), (20.0, 10_000.0));
-        let (rate_pan, tax_pan) = compute_tds_tcs_tax(50_000.0, 10.0, "AABCS1429B", false);
-        assert_eq!((rate_pan, tax_pan), (10.0, 5_000.0));
+        let (rate_nopan, tax_nopan) = compute_tds_tcs_tax(dec(50_000.0), dec(10.0), "", false);
+        assert_eq!((rate_nopan, tax_nopan), (dec(20.0), dec(10_000.0)));
+        let (rate_pan, tax_pan) = compute_tds_tcs_tax(dec(50_000.0), dec(10.0), "AABCS1429B", false);
+        assert_eq!((rate_pan, tax_pan), (dec(10.0), dec(5_000.0)));
 
         // 2. Budget vs Actual
         comp.budgets.push(BudgetEntry {
@@ -285,11 +288,11 @@ mod tests {
             name: "Sales Target".into(),
             target_ledger_or_group: "Sales Accounts".into(),
             period: "FY 2026-27".into(),
-            budgeted_amount: 500_000.0,
+            budgeted_amount: dec(500_000.0),
         });
         let bvars = compute_budget_variance(&comp);
         assert_eq!(bvars.len(), 1);
-        assert!(bvars[0].actual > 0.0);
+        assert!(bvars[0].actual > Decimal::ZERO);
 
         // 3. Overdue interest (add an overdue bill to verify exact daily interest math)
         comp.vouchers.push(crate::models::Voucher {
@@ -308,12 +311,12 @@ mod tests {
             is_cancelled: false,
             entries: Vec::new(),
             items: Vec::new(),
-            total_taxable: 100_000.0,
-            total_cgst: 0.0,
-            total_sgst: 0.0,
-            total_igst: 0.0,
-            total_cess: 0.0,
-            grand_total: 100_000.0,
+            total_taxable: dec(100_000.0),
+            total_cgst: Decimal::ZERO,
+            total_sgst: Decimal::ZERO,
+            total_igst: Decimal::ZERO,
+            total_cess: Decimal::ZERO,
+            grand_total: dec(100_000.0),
             narration: String::new(),
             irn: String::new(),
             ack_no: String::new(),
@@ -329,17 +332,18 @@ mod tests {
                 reference_type: crate::models::BillReferenceType::NewRef,
                 credit_period_days: 31,
                 due_date: "2027-01-01".into(),
-                amount: 100_000.0,
+                amount: dec(100_000.0),
                 drcr: DrCr::Dr,
             }],
             bank_tx_type: crate::models::BankTransactionType::Cheque,
-            round_off: 0.0,
+            round_off: Decimal::ZERO,
+            ..Default::default()
         });
-        let int_rows = compute_overdue_interest(&comp, 18.0, "2027-03-31");
+        let int_rows = compute_overdue_interest(&comp, dec(18.0), "2027-03-31");
         assert!(!int_rows.is_empty());
         let row = int_rows.iter().find(|r| r.bill_name == "INT-BILL-1").unwrap();
         assert_eq!(row.days_overdue, 89);
-        assert!((row.interest_amount - 4389.04).abs() < 0.05);
+        assert!((row.interest_amount - dec(4389.04)).abs() < dec(0.05));
 
         // 4. Data integrity & FY split
         let rep = verify_and_repair_company_data(&mut comp);

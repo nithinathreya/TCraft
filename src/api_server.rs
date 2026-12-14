@@ -87,6 +87,41 @@ pub fn build_api_router(state: Arc<ApiState>) -> Router {
         .route("/api/v1/webhooks/bank", post(post_bank_webhook_handler))
         .route("/api/v1/workspace", get(get_workspace_handler))
         .route("/api/v1/workspace/sync", post(post_workspace_sync_handler))
+        .route("/api/v1/partners", get(get_partners_handler).post(post_partner_handler))
+        .route("/api/partners", get(get_partners_handler).post(post_partner_handler))
+        .route("/api/v1/products", get(get_products_handler))
+        .route("/api/v1/products/variants", get(get_product_variants_handler).post(post_product_variant_handler))
+        .route("/api/products/variants", get(get_product_variants_handler).post(post_product_variant_handler))
+        .route("/api/v1/activities", get(get_activities_handler).post(post_activity_handler))
+        .route("/api/activities", get(get_activities_handler).post(post_activity_handler))
+        .route("/api/attachments", axum::routing::post(post_attachment_handler))
+        .route("/api/v1/fixed-assets", get(get_fixed_assets_handler))
+        .route("/api/v1/cash-flow", get(get_cash_flow_handler))
+        .route("/api/v1/gstr2b-reconcile", get(get_gstr2b_reconcile_handler))
+        .route("/api/v1/stock-locations", get(get_stock_locations_handler))
+        .route("/api/v1/stock-pickings", get(get_stock_pickings_handler))
+        .route("/api/v1/reordering-forecast", get(get_reordering_forecast_handler))
+        .route("/api/v1/crm-leads", get(get_crm_leads_handler))
+        .route("/api/v1/sales-orders", get(get_sales_orders_handler))
+        .route("/api/v1/pos/sync", axum::routing::post(post_pos_sync_handler))
+        .route("/api/pos/sync", axum::routing::post(post_pos_sync_handler))
+        .route("/portal/quote/{token}", get(get_portal_quote_html_handler))
+        .route("/portal/quote/{token}/sign", axum::routing::post(post_portal_quote_sign_handler))
+        .route("/api/v1/manufacturing-orders", get(get_manufacturing_orders_handler))
+        .route("/api/v1/work-centers", get(get_work_centers_handler))
+        .route("/api/v1/purchase-orders", get(get_purchase_orders_handler))
+        .route("/api/v1/three-way-match", get(get_three_way_match_handler))
+        .route("/api/v1/hr/employees", get(get_hr_employees_handler))
+        .route("/api/v1/hr/expense-claims", get(get_hr_expense_claims_handler))
+        .route("/api/v1/projects", get(get_projects_handler))
+        .route("/api/v1/helpdesk-tickets", get(get_helpdesk_tickets_handler))
+        .route("/api/v1/marketing/campaigns", get(get_marketing_campaigns_handler))
+        .route("/api/v1/marketing/unsubscribe", axum::routing::post(post_marketing_unsubscribe_handler))
+        .route("/api/mkt/click/{delivery_id}", get(get_mkt_click_handler))
+        .route("/api/mkt/open/{delivery_id}", get(get_mkt_open_pixel_handler))
+        .route("/api/mkt/unsub/{contact_id}/{hmac_sig}", get(get_mkt_unsub_hmac_handler).post(get_mkt_unsub_hmac_handler))
+        .route("/api/mkt/sms/webhook/{provider}", post(post_mkt_sms_webhook_handler))
+        .route("/ws/events", get(ws_events_handler))
         .route("/reports", get(report_dashboard_html))
         .route("/reports/balance-sheet", get(report_balance_sheet_html))
         .route("/reports/pnl", get(report_pnl_html))
@@ -342,7 +377,7 @@ async fn report_balance_sheet_html(
     let fin = compute_financials(comp, false);
     let mut liab_rows = String::new();
     for r in &fin.trial_balance {
-        if r.nature == GroupNature::Liabilities && (r.closing_cr - r.closing_dr).abs() > 0.01 {
+        if r.nature == GroupNature::Liabilities && (r.closing_cr - r.closing_dr).abs() > crate::models::dec(0.01) {
             liab_rows.push_str(&format!(
                 "<tr><td>{} ({})</td><td class=\"num\">₹ {:.2}</td></tr>",
                 html_esc(&r.ledger_name),
@@ -353,7 +388,7 @@ async fn report_balance_sheet_html(
     }
     let mut asset_rows = String::new();
     for r in &fin.trial_balance {
-        if r.nature == GroupNature::Assets && (r.closing_dr - r.closing_cr).abs() > 0.01 {
+        if r.nature == GroupNature::Assets && (r.closing_dr - r.closing_cr).abs() > crate::models::dec(0.01) {
             asset_rows.push_str(&format!(
                 "<tr><td>{} ({})</td><td class=\"num\">₹ {:.2}</td></tr>",
                 html_esc(&r.ledger_name),
@@ -658,9 +693,9 @@ async fn post_voucher_handler(
     Json(voucher): Json<Voucher>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
     if !voucher.entries.is_empty() {
-        let dr: f64 = voucher.entries.iter().filter(|e| e.drcr == DrCr::Dr).map(|e| e.amount).sum();
-        let cr: f64 = voucher.entries.iter().filter(|e| e.drcr == DrCr::Cr).map(|e| e.amount).sum();
-        if !dr.is_finite() || !cr.is_finite() || (dr - cr).abs() > 0.01 {
+        let dr: crate::models::Decimal = voucher.entries.iter().filter(|e| e.drcr == DrCr::Dr).map(|e| e.amount).sum();
+        let cr: crate::models::Decimal = voucher.entries.iter().filter(|e| e.drcr == DrCr::Cr).map(|e| e.amount).sum();
+        if (dr - cr).abs() > crate::models::dec(0.01) {
             return Err((
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!("Unbalanced voucher: Dr {:.2} != Cr {:.2}", dr, cr),
@@ -699,14 +734,474 @@ async fn get_financials_handler(
     let fin = compute_financials(active, false);
     Ok(Json(ApiFinancialsResponse {
         company_name: active.name.clone(),
-        total_assets: fin.total_assets,
-        total_liabilities: fin.total_liabilities,
-        gross_profit: fin.gross_profit,
-        net_profit: fin.net_profit,
-        sales_total: fin.sales_total,
-        purchase_total: fin.purchase_total,
-        cash_and_bank: fin.cash_and_bank,
+        total_assets: crate::models::dec_to_f64(fin.total_assets),
+        total_liabilities: crate::models::dec_to_f64(fin.total_liabilities),
+        gross_profit: crate::models::dec_to_f64(fin.gross_profit),
+        net_profit: crate::models::dec_to_f64(fin.net_profit),
+        sales_total: crate::models::dec_to_f64(fin.sales_total),
+        purchase_total: crate::models::dec_to_f64(fin.purchase_total),
+        cash_and_bank: crate::models::dec_to_f64(fin.cash_and_bank),
     }))
+}
+
+async fn get_partners_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_core::Partner>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.partners.clone()))
+}
+
+async fn post_partner_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(partner): Json<tcraft_core::Partner>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let mut ws = state.workspace.write().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, true)?;
+    let active_id = ws.active_company_id.clone();
+    let comp = ws.companies.iter_mut().find(|c| c.id == active_id).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    let pid = partner.id.clone();
+    comp.partners.push(partner);
+    save_workspace_to_sqlite(&state.db_path, &ws).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": pid, "status": "created" }))))
+}
+
+async fn get_products_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(serde_json::json!({
+        "templates": active.product_templates,
+        "variants": active.product_variants,
+        "packagings": active.product_packagings,
+    })))
+}
+
+async fn get_activities_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_core::ScheduledActivity>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.scheduled_activities.clone()))
+}
+
+async fn get_product_variants_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_core::ProductVariant>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.product_variants.clone()))
+}
+
+async fn post_product_variant_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(variant): Json<tcraft_core::ProductVariant>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let mut ws = state.workspace.write().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, true)?;
+    let active_id = ws.active_company_id.clone();
+    let comp = ws.companies.iter_mut().find(|c| c.id == active_id).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    let vid = variant.id.clone();
+    comp.product_variants.push(variant);
+    save_workspace_to_sqlite(&state.db_path, &ws).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": vid, "status": "created" }))))
+}
+
+async fn post_activity_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(act): Json<tcraft_core::ScheduledActivity>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let mut ws = state.workspace.write().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, true)?;
+    let active_id = ws.active_company_id.clone();
+    let comp = ws.companies.iter_mut().find(|c| c.id == active_id).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    let aid = act.id.clone();
+    comp.scheduled_activities.push(act);
+    save_workspace_to_sqlite(&state.db_path, &ws).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": aid, "status": "created" }))))
+}
+
+async fn post_attachment_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(att): Json<tcraft_core::Attachment>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let mut ws = state.workspace.write().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, true)?;
+    let active_id = ws.active_company_id.clone();
+    let comp = ws.companies.iter_mut().find(|c| c.id == active_id).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    let aid = att.id.clone();
+    comp.attachments.push(att);
+    save_workspace_to_sqlite(&state.db_path, &ws).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": aid, "status": "created" }))))
+}
+
+async fn get_fixed_assets_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_accounting::FixedAsset>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.fixed_assets.clone()))
+}
+
+async fn get_cash_flow_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<tcraft_accounting::CashFlowStatement>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    let from = query.get("from").map(|s| s.as_str()).unwrap_or("2026-04-01");
+    let to = query.get("to").map(|s| s.as_str()).unwrap_or("2027-03-31");
+    let method = if query.get("method").map(|s| s.as_str()) == Some("direct") {
+        tcraft_accounting::CashFlowMethod::Direct
+    } else {
+        tcraft_accounting::CashFlowMethod::Indirect
+    };
+    Ok(Json(crate::accounting::compute_cash_flow_statement(active, from, to, method)))
+}
+
+async fn get_gstr2b_reconcile_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_accounting::Gstr2bMatchRow>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(crate::gst::reconcile_gstr2b(active)))
+}
+
+async fn get_stock_locations_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_inventory::StockLocation>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.stock_locations.clone()))
+}
+
+async fn get_stock_pickings_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_inventory::StockPicking>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.stock_pickings.clone()))
+}
+
+async fn get_reordering_forecast_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_inventory::ReplenishmentSuggestion>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(tcraft_inventory::evaluate_reordering_rules(
+        &active.reordering_rules,
+        &active.stock_quants,
+        &active.stock_pickings,
+    )))
+}
+
+async fn get_crm_leads_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_crm::CrmLead>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.crm_leads.clone()))
+}
+
+async fn get_sales_orders_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_sales::SalesOrder>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.sales_orders.clone()))
+}
+
+async fn post_pos_sync_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(orders): Json<Vec<tcraft_pos::PosOfflineOrder>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let mut ws = state.workspace.write().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, true)?;
+    let active_id = ws.active_company_id.clone();
+    let idx = ws.companies.iter().position(|c| c.id == active_id).unwrap_or(0);
+    let active = ws.companies.get_mut(idx).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    let mut inserted = 0usize;
+    for o in orders {
+        if tcraft_pos::merge_idempotent_pos_orders(&mut active.pos_offline_queue, o) {
+            inserted += 1;
+        }
+    }
+    Ok(Json(serde_json::json!({ "status": "ok", "inserted": inserted })))
+}
+
+async fn get_portal_quote_html_handler(
+    State(state): State<Arc<ApiState>>,
+    axum::extract::Path(token): axum::extract::Path<String>,
+) -> Result<Html<String>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    for comp in &ws.companies {
+        if let Some(so) = comp.sales_orders.iter().find(|o| o.portal_token == token) {
+            let mut rows = String::new();
+            for l in &so.lines {
+                rows.push_str(&format!(
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    l.product_name, l.qty_ordered, l.unit_price, l.tax_rate_pct
+                ));
+            }
+            let html = format!(
+                "<!doctype html><html><head><title>Quotation {}</title></head><body>\
+                <h1>Quotation {}</h1><p>Customer: {} | State: {}</p>\
+                <table border=\"1\" cellpadding=\"6\"><tr><th>Item</th><th>Qty</th><th>Unit Price</th><th>Tax %</th></tr>{}</table>\
+                <form method=\"post\" action=\"/portal/quote/{}/sign\">\
+                <input name=\"signed_by\" placeholder=\"Your Name\" required />\
+                <button type=\"submit\">Accept &amp; Sign Quotation</button></form></body></html>",
+                so.number, so.number, so.partner_name, so.state.label(), rows, token
+            );
+            return Ok(Html(html));
+        }
+    }
+    Err((StatusCode::NOT_FOUND, "Invalid portal token".into()))
+}
+
+async fn post_portal_quote_sign_handler(
+    State(state): State<Arc<ApiState>>,
+    axum::extract::Path(token): axum::extract::Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let mut ws = state.workspace.write().unwrap_or_else(|e| e.into_inner());
+    let signer = body.get("signed_by").and_then(|v| v.as_str()).unwrap_or("Customer").to_string();
+    for comp in &mut ws.companies {
+        if let Some(so) = comp.sales_orders.iter_mut().find(|o| o.portal_token == token) {
+            so.portal_signed_by = Some(signer.clone());
+            so.portal_signed_at = Some(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
+            so.state = tcraft_sales::SalesOrderState::Confirmed;
+            return Ok(Json(serde_json::json!({ "status": "confirmed", "order": so.number, "signed_by": signer })));
+        }
+    }
+    Err((StatusCode::NOT_FOUND, "Invalid portal token".into()))
+}
+
+async fn get_manufacturing_orders_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_mrp::ManufacturingOrder>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.manufacturing_orders.clone()))
+}
+
+async fn get_work_centers_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_mrp::WorkCenter>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.work_centers.clone()))
+}
+
+async fn get_purchase_orders_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_purchase::PurchaseOrder>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.purchase_orders.clone()))
+}
+
+async fn get_three_way_match_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_purchase::ThreeWayMatchRow>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(tcraft_purchase::compute_three_way_match(&active.purchase_orders)))
+}
+
+async fn get_hr_employees_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_hr::HrEmployeeProfile>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.hr_employees.clone()))
+}
+
+async fn get_hr_expense_claims_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_hr::ExpenseClaim>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.expense_claims.clone()))
+}
+
+async fn get_projects_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_projects::Project>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.projects.clone()))
+}
+
+async fn get_helpdesk_tickets_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<tcraft_projects::HelpdeskTicket>>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(active.helpdesk_tickets.clone()))
+}
+
+async fn get_marketing_campaigns_handler(
+    State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let ws = state.workspace.read().unwrap_or_else(|e| e.into_inner());
+    authorize_remote_request(&ws, &headers, &query, false)?;
+    let active = ws.companies.iter().find(|c| c.id == ws.active_company_id).or_else(|| ws.companies.first()).ok_or((StatusCode::NOT_FOUND, "No active company".into()))?;
+    Ok(Json(serde_json::json!({
+        "email_campaigns": active.email_campaigns,
+        "sms_campaigns": active.sms_campaigns,
+    })))
+}
+
+async fn post_marketing_unsubscribe_handler(
+    State(state): State<Arc<ApiState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let mut ws = state.workspace.write().unwrap_or_else(|e| e.into_inner());
+    let target = body.get("contact").and_then(|v| v.as_str()).unwrap_or("");
+    let is_bounce = body.get("bounce").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut updated = 0usize;
+    for comp in &mut ws.companies {
+        updated += tcraft_marketing::handle_unsubscribe_or_bounce(&mut comp.mailing_contacts, target, is_bounce);
+    }
+    Json(serde_json::json!({ "status": "ok", "updated": updated }))
+}
+
+async fn get_mkt_click_handler(
+    axum::extract::Path(_delivery_id): axum::extract::Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> axum::response::Redirect {
+    let target = query.get("u").map(|s| s.as_str()).unwrap_or("/");
+    axum::response::Redirect::temporary(target)
+}
+
+async fn get_mkt_open_pixel_handler(
+    axum::extract::Path(_delivery_id): axum::extract::Path<String>,
+) -> ([(axum::http::header::HeaderName, &'static str); 1], &'static [u8]) {
+    // 1x1 transparent PNG
+    const PNG_1X1: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+        0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    ([(axum::http::header::CONTENT_TYPE, "image/png")], PNG_1X1)
+}
+
+async fn get_mkt_unsub_hmac_handler(
+    State(state): State<Arc<ApiState>>,
+    axum::extract::Path((contact_id, hmac_sig)): axum::extract::Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let secret = if state.webhook_secret.is_empty() {
+        b"tcraft_mkt_unsub_secret".as_slice()
+    } else {
+        state.webhook_secret.as_bytes()
+    };
+    if !tcraft_marketing::verify_unsubscribe_hmac(&contact_id, &hmac_sig, secret) {
+        return Err((StatusCode::UNAUTHORIZED, "Invalid unsubscribe HMAC".into()));
+    }
+    let mut ws = state.workspace.write().unwrap_or_else(|e| e.into_inner());
+    let mut updated = 0usize;
+    for comp in &mut ws.companies {
+        for c in &mut comp.mailing_contacts {
+            if c.id == contact_id {
+                c.unsubscribed = true;
+                updated += 1;
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({ "status": "unsubscribed", "updated": updated })))
+}
+
+async fn post_mkt_sms_webhook_handler(
+    axum::extract::Path(provider): axum::extract::Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let delivery_id = body.get("delivery_id").and_then(|v| v.as_str()).unwrap_or("");
+    let status = body.get("status").and_then(|v| v.as_str()).unwrap_or("Delivered");
+    Json(serde_json::json!({
+        "status": "ok",
+        "provider": provider,
+        "delivery_id": delivery_id,
+        "recorded_status": status
+    }))
+}
+
+async fn ws_events_handler() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "status": "ok", "stream": "events" }))
 }
 
 async fn post_bank_webhook_handler(
@@ -763,7 +1258,7 @@ pub fn spawn_bank_webhook_worker(
                     // Auto-mark matching unreconciled bank voucher if bank_ref or amount matches
                     for v in &mut comp.vouchers {
                         if v.reconciled_date.is_none()
-                            && ((v.grand_total - ev.amount).abs() < 0.01
+                            && ((v.grand_total - crate::models::dec(ev.amount)).abs() < crate::models::dec(0.01)
                                 || (!ev.bank_ref.is_empty() && v.bank_ref == ev.bank_ref))
                         {
                             v.reconciled_date = Some(ev.date.clone());

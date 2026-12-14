@@ -1,6 +1,26 @@
+[workspace]
+members = [
+    ".",
+    "crates/tcraft-core",
+    "crates/tcraft-accounting",
+    "crates/tcraft-inventory",
+    "crates/tcraft-purchase",
+    "crates/tcraft-crm",
+    "crates/tcraft-sales",
+    "crates/tcraft-pos",
+    "crates/tcraft-mrp",
+    "crates/tcraft-hr",
+    "crates/tcraft-projects",
+    "crates/tcraft-marketing",
+    "crates/tcraft-erp-ui",
+    "crates/tcraft-acct-parity",
+    "crates/tcraft-tcinventory",
+    "crates/tcraft-tcproject",
+]
+
 [package]
 name = "tcraft"
-version = "0.0.8-alpha"
+version = "0.0.9-alpha"
 edition = "2021"
 description = "Cross-platform (macOS & Linux) TCraft GST-compliant accounting, inventory, banking, UPI QR, and PDF invoicing desktop app in Rust"
 
@@ -24,3 +44,20 @@ dashmap = "6.1"
 flate2 = "1.0"
 sha2 = "0.10"
 aes-gcm = "0.10"
+rust_decimal = { version = "1", features = ["serde-with-float", "maths"] }
+tcraft-core = { path = "crates/tcraft-core" }
+tcraft-accounting = { path = "crates/tcraft-accounting" }
+tcraft-inventory = { path = "crates/tcraft-inventory" }
+tcraft-purchase = { path = "crates/tcraft-purchase" }
+tcraft-crm = { path = "crates/tcraft-crm" }
+tcraft-sales = { path = "crates/tcraft-sales" }
+tcraft-pos = { path = "crates/tcraft-pos" }
+tcraft-mrp = { path = "crates/tcraft-mrp" }
+tcraft-hr = { path = "crates/tcraft-hr" }
+tcraft-projects = { path = "crates/tcraft-projects" }
+tcraft-marketing = { path = "crates/tcraft-marketing" }
+tcraft-erp-ui = { path = "crates/tcraft-erp-ui" }
+tcraft-acct-parity = { path = "crates/tcraft-acct-parity" }
+tcraft-tcinventory = { path = "crates/tcraft-tcinventory" }
+tcraft-tcproject = { path = "crates/tcraft-tcproject" }
+openfoodfacts = { git = "https://github.com/openfoodfacts/openfoodfacts-rust.git" }

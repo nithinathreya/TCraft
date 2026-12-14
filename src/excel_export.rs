@@ -41,12 +41,12 @@ pub fn export_invoices_to_excel(
     ]);
 
     let mut count = 0usize;
-    let mut sum_taxable = 0.0;
-    let mut sum_cgst = 0.0;
-    let mut sum_sgst = 0.0;
-    let mut sum_igst = 0.0;
-    let mut sum_cess = 0.0;
-    let mut sum_total = 0.0;
+    let mut sum_taxable = crate::models::Decimal::ZERO;
+    let mut sum_cgst = crate::models::Decimal::ZERO;
+    let mut sum_sgst = crate::models::Decimal::ZERO;
+    let mut sum_igst = crate::models::Decimal::ZERO;
+    let mut sum_cess = crate::models::Decimal::ZERO;
+    let mut sum_total = crate::models::Decimal::ZERO;
 
     for v in &company.vouchers {
         if !matches!(

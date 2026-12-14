@@ -177,9 +177,9 @@ pub fn export_invoice_pdf(
 ) -> Result<(), String> {
     if matches!(
         template,
-        InvoiceTemplate::TallyGoodsInvoice | InvoiceTemplate::TallyServicesInvoice
+        InvoiceTemplate::ClassicGoodsInvoice | InvoiceTemplate::ClassicServicesInvoice
     ) {
-        return export_tally_style_invoice_pdf(path, company, voucher, template, bank);
+        return export_classic_style_invoice_pdf(path, company, voucher, template, bank);
     }
 
     let mut builder = PdfBuilder::new();
@@ -194,7 +194,7 @@ pub fn export_invoice_pdf(
         } else {
             let uri = build_upi_uri(
                 b,
-                voucher.grand_total,
+                crate::models::dec_to_f64(voucher.grand_total),
                 &voucher.voucher_number,
                 &format!("Payment for {}", voucher.voucher_number),
             );
@@ -208,7 +208,7 @@ pub fn export_invoice_pdf(
         InvoiceTemplate::ModernMinimal => (0.24, 0.28, 0.65),
         InvoiceTemplate::CompactPos => (0.08, 0.35, 0.28),
         InvoiceTemplate::DetailedGstEInvoice => (0.14, 0.20, 0.32),
-        InvoiceTemplate::TallyGoodsInvoice | InvoiceTemplate::TallyServicesInvoice => (0.35, 0.56, 0.78),
+        InvoiceTemplate::ClassicGoodsInvoice | InvoiceTemplate::ClassicServicesInvoice => (0.35, 0.56, 0.78),
     };
 
     // Header banner or border
@@ -272,8 +272,8 @@ pub fn export_invoice_pdf(
         }
         InvoiceTemplate::ClassicTaxInvoice
         | InvoiceTemplate::DetailedGstEInvoice
-        | InvoiceTemplate::TallyGoodsInvoice
-        | InvoiceTemplate::TallyServicesInvoice => {
+        | InvoiceTemplate::ClassicGoodsInvoice
+        | InvoiceTemplate::ClassicServicesInvoice => {
             s.push_str("0.2 0.2 0.2 RG 0.8 w\n");
             draw_rect(&mut s, 36.0, 42.0, 523.0, 764.0, false, true);
             s.push_str("0.94 0.96 0.98 rg\n");
@@ -360,7 +360,7 @@ pub fn export_invoice_pdf(
             &format!("Taxable: Rs.{:.2} | CGST: Rs.{:.2} | SGST: Rs.{:.2}", voucher.total_taxable, voucher.total_cgst, voucher.total_sgst),
         );
         y -= 14.0;
-        if voucher.total_igst > 0.0 {
+        if voucher.total_igst > crate::models::Decimal::ZERO {
             draw_text(&mut s, "F1", 8.5, 136.0, y, &format!("IGST: Rs.{:.2}", voucher.total_igst));
             y -= 14.0;
         }
@@ -513,7 +513,7 @@ pub fn export_invoice_pdf(
         &format!("Taxable Value:   Rs. {:.2}", voucher.total_taxable),
     );
     y -= 13.0;
-    if voucher.total_igst > 0.0 {
+    if voucher.total_igst > crate::models::Decimal::ZERO {
         draw_text(
             &mut s,
             "F1",
@@ -543,7 +543,7 @@ pub fn export_invoice_pdf(
         );
         y -= 13.0;
     }
-    if voucher.total_cess > 0.0 {
+    if voucher.total_cess > crate::models::Decimal::ZERO {
         draw_text(
             &mut s,
             "F1",
@@ -655,14 +655,14 @@ pub fn export_invoice_pdf(
     Ok(())
 }
 
-fn export_tally_style_invoice_pdf(
+fn export_classic_style_invoice_pdf(
     path: &Path,
     company: &Company,
     voucher: &Voucher,
     template: InvoiceTemplate,
     bank: Option<&BankAccount>,
 ) -> Result<(), String> {
-    let is_services = template == InvoiceTemplate::TallyServicesInvoice;
+    let is_services = template == InvoiceTemplate::ClassicServicesInvoice;
     let mut builder = PdfBuilder::new();
     let party = company
         .ledgers
@@ -675,7 +675,7 @@ fn export_tally_style_invoice_pdf(
         } else {
             let uri = build_upi_uri(
                 b,
-                voucher.grand_total,
+                crate::models::dec_to_f64(voucher.grand_total),
                 &voucher.voucher_number,
                 &format!("Payment for {}", voucher.voucher_number),
             );
@@ -837,7 +837,7 @@ fn export_tally_style_invoice_pdf(
 
     let tax_x = if is_services { 315.0 } else { 225.0 };
     let amt_x = if is_services { 476.0 } else { 496.0 };
-    if voucher.total_igst > 0.0 {
+    if voucher.total_igst > crate::models::Decimal::ZERO {
         draw_text(&mut s, "F2", 8.2, tax_x, body_y + 22.0, "IGST");
         draw_text(&mut s, "F2", 8.2, amt_x, body_y + 22.0, &format!("{:.2}", voucher.total_igst));
     } else {

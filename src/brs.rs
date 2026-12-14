@@ -38,10 +38,10 @@ pub fn compute_brs_summary(company: &Company, bank_ledger_id: &str) -> BrsSummar
             DrCr::Dr => l.opening_balance,
             DrCr::Cr => -l.opening_balance,
         })
-        .unwrap_or(0.0);
+        .unwrap_or(crate::models::Decimal::ZERO);
 
-    let mut unpresented_add = 0.0;
-    let mut uncredited_less = 0.0;
+    let mut unpresented_add = crate::models::Decimal::ZERO;
+    let mut uncredited_less = crate::models::Decimal::ZERO;
     let mut reconciled_count = 0usize;
     let mut unreconciled_count = 0usize;
 
@@ -57,7 +57,7 @@ pub fn compute_brs_summary(company: &Company, bank_ledger_id: &str) -> BrsSummar
         }
 
         // Check if this voucher touches the selected bank ledger (or any bank ledger if none specified)
-        let mut net_bank_effect = 0.0;
+        let mut net_bank_effect = crate::models::Decimal::ZERO;
         let mut touches = false;
         for e in &v.entries {
             let is_target = if bank_ledger_id.is_empty() {
@@ -88,10 +88,10 @@ pub fn compute_brs_summary(company: &Company, bank_ledger_id: &str) -> BrsSummar
             reconciled_count += 1;
         } else {
             unreconciled_count += 1;
-            if net_bank_effect < 0.0 {
+            if net_bank_effect < crate::models::Decimal::ZERO {
                 // Payment issued but not yet presented in bank -> ADD to Cash Book balance
                 unpresented_add = round2(unpresented_add + (-net_bank_effect));
-            } else if net_bank_effect > 0.0 {
+            } else if net_bank_effect > crate::models::Decimal::ZERO {
                 // Deposit / Receipt recorded in books but not yet cleared by bank -> DEDUCT
                 uncredited_less = round2(uncredited_less + net_bank_effect);
             }
@@ -102,10 +102,10 @@ pub fn compute_brs_summary(company: &Company, bank_ledger_id: &str) -> BrsSummar
 
     BrsSummary {
         bank_name,
-        balance_as_per_books: round2(book_bal),
-        unpresented_cheques_add: unpresented_add,
-        uncredited_deposits_less: uncredited_less,
-        balance_as_per_bank,
+        balance_as_per_books: crate::models::dec_to_f64(round2(book_bal)),
+        unpresented_cheques_add: crate::models::dec_to_f64(unpresented_add),
+        uncredited_deposits_less: crate::models::dec_to_f64(uncredited_less),
+        balance_as_per_bank: crate::models::dec_to_f64(balance_as_per_bank),
         reconciled_count,
         unreconciled_count,
     }
@@ -136,8 +136,8 @@ pub fn parse_bank_statement_csv(csv_text: &str) -> Vec<BankStatementRow> {
             date,
             description: desc,
             instrument_no: instr,
-            withdrawal: round2(withdrawal),
-            deposit: round2(deposit),
+            withdrawal: crate::models::dec_to_f64(round2(crate::models::dec(withdrawal))),
+            deposit: crate::models::dec_to_f64(round2(crate::models::dec(deposit))),
             matched_voucher_id: None,
         });
     }
@@ -171,7 +171,7 @@ pub fn auto_reconcile_statement(
                 && !row.instrument_no.is_empty()
                 && !v.cheque_no.is_empty()
                 && v.cheque_no.eq_ignore_ascii_case(&row.instrument_no)
-                && (v.grand_total - stmt_amt).abs() < 0.01
+                && (v.grand_total - crate::models::dec(stmt_amt)).abs() < crate::models::dec(0.01)
         });
 
         // Priority 2: Exact Amount + Type match (Receipt for deposit, Payment for withdrawal)
@@ -186,7 +186,7 @@ pub fn auto_reconcile_statement(
                     && !v.is_optional
                     && !v.is_cancelled
                     && v.reconciled_date.is_none()
-                    && (v.grand_total - stmt_amt).abs() < 0.01
+                    && (v.grand_total - crate::models::dec(stmt_amt)).abs() < crate::models::dec(0.01)
             });
         }
 
@@ -231,15 +231,16 @@ pub fn create_spot_voucher_from_statement(
             .unwrap_or_else(|| bank_ledger_id.to_string())
     };
 
+    let amt_dec = crate::models::dec(amt);
     let (e1, e2) = if is_deposit {
         (
-            VoucherLedgerEntry { ledger_id: bank_ledger_id.into(), drcr: DrCr::Dr, amount: amt, cost_centre: String::new() },
-            VoucherLedgerEntry { ledger_id: counter_ledger_id, drcr: DrCr::Cr, amount: amt, cost_centre: String::new() },
+            VoucherLedgerEntry { ledger_id: bank_ledger_id.into(), drcr: DrCr::Dr, amount: amt_dec, cost_centre: String::new() },
+            VoucherLedgerEntry { ledger_id: counter_ledger_id, drcr: DrCr::Cr, amount: amt_dec, cost_centre: String::new() },
         )
     } else {
         (
-            VoucherLedgerEntry { ledger_id: counter_ledger_id, drcr: DrCr::Dr, amount: amt, cost_centre: String::new() },
-            VoucherLedgerEntry { ledger_id: bank_ledger_id.into(), drcr: DrCr::Cr, amount: amt, cost_centre: String::new() },
+            VoucherLedgerEntry { ledger_id: counter_ledger_id, drcr: DrCr::Dr, amount: amt_dec, cost_centre: String::new() },
+            VoucherLedgerEntry { ledger_id: bank_ledger_id.into(), drcr: DrCr::Cr, amount: amt_dec, cost_centre: String::new() },
         )
     };
 
@@ -269,12 +270,12 @@ pub fn create_spot_voucher_from_statement(
         is_cancelled: false,
         entries: vec![e1, e2],
         items: Vec::new(),
-        total_taxable: amt,
-        total_cgst: 0.0,
-        total_sgst: 0.0,
-        total_igst: 0.0,
-        total_cess: 0.0,
-        grand_total: amt,
+        total_taxable: amt_dec,
+        total_cgst: crate::models::Decimal::ZERO,
+        total_sgst: crate::models::Decimal::ZERO,
+        total_igst: crate::models::Decimal::ZERO,
+        total_cess: crate::models::Decimal::ZERO,
+        grand_total: amt_dec,
         narration: format!("Spot entry from Bank Statement: {}", row.description),
         irn: String::new(),
         ack_no: String::new(),
@@ -286,7 +287,8 @@ pub fn create_spot_voucher_from_statement(
         bank_ref: row.description.clone(),
         bill_allocations: Vec::new(),
         bank_tx_type: crate::models::BankTransactionType::Cheque,
-        round_off: 0.0,
+        round_off: crate::models::Decimal::ZERO,
+        ..Default::default()
     };
 
     company.vouchers.push(v);
@@ -451,7 +453,7 @@ pub fn build_cheque_register(bank: &crate::models::BankAccount, company: &Compan
                 if v.bank_account_id == bank.id && v.cheque_no.trim() == num_str {
                     voucher_number = v.voucher_number.clone();
                     date = v.date.clone();
-                    amount = v.grand_total;
+                    amount = crate::models::dec_to_f64(v.grand_total);
                     status = if v.is_cancelled {
                         ChequeLeafStatus::Cancelled
                     } else {
@@ -478,4 +480,66 @@ pub fn next_available_cheque_number(bank: &crate::models::BankAccount, company: 
         .into_iter()
         .find(|e| e.status == ChequeLeafStatus::Available)
         .map(|e| e.cheque_no)
+}
+
+/// Auto-detect and parse OFX, QIF, CAMT.053 (XML), MT940, or CSV bank statements.
+pub fn import_bank_statement_auto(
+    path: &Path,
+    company: &Company,
+) -> Result<Vec<BankStatementRow>, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let parsed = match ext.as_str() {
+        "ofx" | "qfx" => tcraft_accounting::parse_ofx_statement(&content),
+        "qif" => tcraft_accounting::parse_qif_statement(&content),
+        "xml" => tcraft_accounting::parse_camt053_statement(&content),
+        "mt940" | "sta" | "txt" if content.contains(":61:") => {
+            tcraft_accounting::parse_mt940_statement(&content)
+        }
+        _ => {
+            if content.contains("<OFX>") || content.contains("<STMTTRN>") {
+                tcraft_accounting::parse_ofx_statement(&content)
+            } else if content.contains("<Ntry>") {
+                tcraft_accounting::parse_camt053_statement(&content)
+            } else if content.contains(":61:") {
+                tcraft_accounting::parse_mt940_statement(&content)
+            } else if content.trim_start().starts_with("!Type") {
+                tcraft_accounting::parse_qif_statement(&content)
+            } else {
+                return Ok(Vec::new());
+            }
+        }
+    };
+
+    Ok(parsed
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let matched_voucher_id = company
+                .vouchers
+                .iter()
+                .find(|v| {
+                    !v.is_cancelled
+                        && !v.is_proforma
+                        && (v.grand_total - (p.withdrawal + p.deposit)).abs()
+                            <= crate::models::dec(1.0)
+                        && (!p.reference.is_empty()
+                            && (v.cheque_no == p.reference || v.bank_ref == p.reference))
+                })
+                .map(|v| v.id.clone());
+            BankStatementRow {
+                id: format!("stmt_{}_{}", i + 1, p.date),
+                date: p.date,
+                description: p.description,
+                instrument_no: p.reference,
+                withdrawal: crate::models::dec_to_f64(p.withdrawal),
+                deposit: crate::models::dec_to_f64(p.deposit),
+                matched_voucher_id,
+            }
+        })
+        .collect())
 }

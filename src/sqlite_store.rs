@@ -71,7 +71,487 @@ fn open_and_init(db_path: &Path) -> Result<Connection, String> {
         ",
     )
     .map_err(|e| format!("SQLite schema error: {}", e))?;
+
+    let ver: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap_or(0);
+    if ver < 2 {
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS partners (
+                company_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                gstin TEXT NOT NULL,
+                data_json TEXT NOT NULL,
+                PRIMARY KEY (company_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS product_variants (
+                company_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                sku TEXT NOT NULL,
+                barcode TEXT NOT NULL,
+                data_json TEXT NOT NULL,
+                PRIMARY KEY (company_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS document_sequences (
+                company_id TEXT NOT NULL,
+                code TEXT NOT NULL,
+                next_number INTEGER NOT NULL,
+                data_json TEXT NOT NULL,
+                PRIMARY KEY (company_id, code)
+            );
+            CREATE TABLE IF NOT EXISTS scheduled_activities (
+                company_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                due_date TEXT NOT NULL,
+                state TEXT NOT NULL,
+                data_json TEXT NOT NULL,
+                PRIMARY KEY (company_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS chatter_messages (
+                company_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                data_json TEXT NOT NULL,
+                PRIMARY KEY (company_id, id)
+            );
+            PRAGMA user_version = 2;
+            ",
+        )
+        .map_err(|e| format!("SQLite migration v2 error: {}", e))?;
+    }
+    if ver < 10 {
+        conn.execute_batch(
+            "
+            -- Phase 0: Core Platform
+            CREATE TABLE IF NOT EXISTS user_mfa (
+                user_id TEXT PRIMARY KEY, totp_secret_enc BLOB NOT NULL,
+                mfa_enabled INTEGER NOT NULL DEFAULT 0, recovery_codes_json TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE TABLE IF NOT EXISTS model_permissions (
+                role TEXT NOT NULL, model TEXT NOT NULL,
+                can_read INTEGER NOT NULL, can_create INTEGER NOT NULL,
+                can_write INTEGER NOT NULL, can_delete INTEGER NOT NULL, can_post INTEGER NOT NULL,
+                PRIMARY KEY (role, model)
+            );
+            CREATE TABLE IF NOT EXISTS record_rules (
+                id TEXT PRIMARY KEY, model TEXT NOT NULL, role TEXT NOT NULL, scope TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS doc_sequences (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, code TEXT NOT NULL,
+                prefix TEXT NOT NULL, suffix TEXT NOT NULL DEFAULT '',
+                padding INTEGER NOT NULL DEFAULT 5, next_number INTEGER NOT NULL DEFAULT 1,
+                reset_policy TEXT NOT NULL, last_reset_key TEXT NOT NULL DEFAULT '',
+                gapless INTEGER NOT NULL DEFAULT 0, UNIQUE(company_id, code)
+            );
+            CREATE TABLE IF NOT EXISTS cron_jobs (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                job_type TEXT NOT NULL, cron_expr TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+                last_run_at TEXT, next_run_at TEXT, last_status TEXT, retry_count INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS attachments (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
+                filename TEXT NOT NULL, mime_type TEXT NOT NULL, sha256 TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL, storage_path TEXT NOT NULL, uploaded_by TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS product_templates (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
+                category_id TEXT NOT NULL, base_uom_id TEXT NOT NULL, purchase_uom_id TEXT NOT NULL,
+                hsn_sac TEXT, gst_rate TEXT NOT NULL DEFAULT '0', attributes_json TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE TABLE IF NOT EXISTS uom_conversions (
+                id TEXT PRIMARY KEY, category TEXT NOT NULL, from_uom TEXT NOT NULL,
+                to_uom TEXT NOT NULL, factor TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS product_packaging (
+                id TEXT PRIMARY KEY, product_id TEXT NOT NULL, name TEXT NOT NULL,
+                qty_per_pack TEXT NOT NULL, barcode TEXT
+            );
+
+            -- Phase 1: Accounting & India GST
+            CREATE TABLE IF NOT EXISTS fiscal_positions (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                country_code TEXT, state_code TEXT, auto_apply INTEGER NOT NULL DEFAULT 0,
+                tax_mappings_json TEXT NOT NULL, account_mappings_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS payment_terms (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL, lines_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS analytic_plans (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS analytic_accounts (
+                id TEXT PRIMARY KEY, plan_id TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS analytic_distribution_models (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, match_partner_id TEXT,
+                match_product_cat TEXT, match_ledger_prefix TEXT, distribution_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reconciliation_models (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                match_regex TEXT NOT NULL, amount_tolerance TEXT NOT NULL DEFAULT '0',
+                auto_ledger_id TEXT NOT NULL, auto_tax_rate TEXT NOT NULL DEFAULT '0'
+            );
+            CREATE TABLE IF NOT EXISTS fixed_assets (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL, category TEXT NOT NULL,
+                acquisition_date TEXT NOT NULL, original_value TEXT NOT NULL, salvage_value TEXT NOT NULL,
+                method TEXT NOT NULL, useful_life_months INTEGER NOT NULL,
+                asset_ledger_id TEXT NOT NULL, depr_expense_ledger_id TEXT NOT NULL,
+                accum_depr_ledger_id TEXT NOT NULL, state TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS asset_depreciation_lines (
+                id TEXT PRIMARY KEY, asset_id TEXT NOT NULL, schedule_date TEXT NOT NULL,
+                amount TEXT NOT NULL, posted_voucher_id TEXT
+            );
+            CREATE TABLE IF NOT EXISTS deferred_schedules (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, kind TEXT NOT NULL,
+                source_voucher_id TEXT NOT NULL, total_amount TEXT NOT NULL, start_date TEXT NOT NULL,
+                months INTEGER NOT NULL, deferral_ledger_id TEXT NOT NULL,
+                target_ledger_id TEXT NOT NULL, lines_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS loan_records (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, lender_name TEXT NOT NULL,
+                principal TEXT NOT NULL, annual_rate_pct TEXT NOT NULL, tenure_months INTEGER NOT NULL,
+                start_date TEXT NOT NULL, schedule_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS bills_of_entry (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, boe_number TEXT NOT NULL, boe_date TEXT NOT NULL,
+                port_code TEXT NOT NULL, supplier_id TEXT NOT NULL, assessable_value TEXT NOT NULL,
+                bcd_amount TEXT NOT NULL, sws_amount TEXT NOT NULL, igst_amount TEXT NOT NULL,
+                linked_picking_id TEXT, posted_voucher_id TEXT
+            );
+
+            -- Phase 2: Inventory & Warehouse
+            CREATE TABLE IF NOT EXISTS stock_locations (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, parent_id TEXT, name TEXT NOT NULL,
+                usage TEXT NOT NULL, barcode TEXT, removal_strategy TEXT NOT NULL DEFAULT 'Fifo'
+            );
+            CREATE TABLE IF NOT EXISTS warehouses (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
+                reception_steps INTEGER NOT NULL DEFAULT 1, delivery_steps INTEGER NOT NULL DEFAULT 1,
+                lot_stock_location_id TEXT NOT NULL, input_location_id TEXT, output_location_id TEXT
+            );
+            CREATE TABLE IF NOT EXISTS stock_routes (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL, rules_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS putaway_rules (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, product_or_category TEXT NOT NULL,
+                in_location_id TEXT NOT NULL, out_location_id TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS stock_pickings (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, number TEXT NOT NULL,
+                picking_type TEXT NOT NULL, state TEXT NOT NULL, partner_id TEXT,
+                origin_doc TEXT, scheduled_date TEXT NOT NULL, backorder_of_id TEXT
+            );
+            CREATE TABLE IF NOT EXISTS stock_moves (
+                id TEXT PRIMARY KEY, picking_id TEXT NOT NULL, product_id TEXT NOT NULL,
+                src_location_id TEXT NOT NULL, dest_location_id TEXT NOT NULL,
+                demand_qty TEXT NOT NULL, done_qty TEXT NOT NULL DEFAULT '0',
+                uom TEXT NOT NULL, lot_serial_id TEXT, package_id TEXT, unit_cost TEXT NOT NULL DEFAULT '0'
+            );
+            CREATE TABLE IF NOT EXISTS stock_lots_serials (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, product_id TEXT NOT NULL,
+                tracking_type TEXT NOT NULL, code TEXT NOT NULL, mfg_date TEXT,
+                best_before TEXT, removal_date TEXT, alert_date TEXT, expiry_date TEXT,
+                UNIQUE(company_id, product_id, code)
+            );
+            CREATE TABLE IF NOT EXISTS stock_valuation_layers (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, product_id TEXT NOT NULL,
+                move_id TEXT NOT NULL, qty TEXT NOT NULL, remaining_qty TEXT NOT NULL,
+                unit_cost TEXT NOT NULL, total_value TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS landed_costs (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, number TEXT NOT NULL, date TEXT NOT NULL,
+                picking_ids_json TEXT NOT NULL, cost_lines_json TEXT NOT NULL,
+                split_method TEXT NOT NULL, state TEXT NOT NULL, posted_voucher_id TEXT
+            );
+            CREATE TABLE IF NOT EXISTS reordering_rules (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, product_id TEXT NOT NULL,
+                location_id TEXT NOT NULL, min_qty TEXT NOT NULL, max_qty TEXT NOT NULL,
+                qty_multiple TEXT NOT NULL DEFAULT '1', lead_days INTEGER NOT NULL DEFAULT 0,
+                temporary INTEGER NOT NULL DEFAULT 0
+            );
+
+            -- Phase 3: Procurement
+            CREATE TABLE IF NOT EXISTS vendor_pricelists (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, vendor_id TEXT NOT NULL,
+                product_id TEXT NOT NULL, vendor_sku TEXT, min_qty TEXT NOT NULL DEFAULT '1',
+                price TEXT NOT NULL, currency TEXT NOT NULL DEFAULT 'INR',
+                valid_from TEXT, valid_to TEXT, lead_time_days INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS purchase_orders (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, number TEXT NOT NULL,
+                state TEXT NOT NULL, vendor_id TEXT NOT NULL, order_date TEXT NOT NULL,
+                expected_date TEXT, currency TEXT NOT NULL DEFAULT 'INR', agreement_id TEXT,
+                dropship_partner_id TEXT, lines_json TEXT NOT NULL, total_amount TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS purchase_agreements (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, number TEXT NOT NULL,
+                kind TEXT NOT NULL, vendor_id TEXT, valid_until TEXT,
+                lines_json TEXT NOT NULL, state TEXT NOT NULL
+            );
+
+            -- Phase 4: CRM, Sales & POS
+            CREATE TABLE IF NOT EXISTS crm_stages (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                seq INTEGER NOT NULL, is_won INTEGER NOT NULL DEFAULT 0, default_prob_pct TEXT NOT NULL DEFAULT '10'
+            );
+            CREATE TABLE IF NOT EXISTS crm_leads (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, kind TEXT NOT NULL,
+                title TEXT NOT NULL, partner_id TEXT, stage_id TEXT NOT NULL,
+                team_id TEXT, assignee_id TEXT, expected_revenue TEXT NOT NULL DEFAULT '0',
+                probability TEXT NOT NULL DEFAULT '10', source TEXT, lost_reason TEXT,
+                score INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS pricelists (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                currency TEXT NOT NULL DEFAULT 'INR', rules_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sales_orders (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, number TEXT NOT NULL,
+                state TEXT NOT NULL, partner_id TEXT NOT NULL, pricelist_id TEXT,
+                invoicing_policy TEXT NOT NULL, validity_date TEXT, lines_json TEXT NOT NULL,
+                optional_lines_json TEXT NOT NULL DEFAULT '[]', total_amount TEXT NOT NULL,
+                margin_amount TEXT NOT NULL DEFAULT '0', portal_token TEXT, signed_by TEXT, signed_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS loyalty_programs (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                kind TEXT NOT NULL, rules_json TEXT NOT NULL, rewards_json TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE IF NOT EXISTS pos_offline_outbox (
+                id TEXT PRIMARY KEY, terminal_id TEXT NOT NULL, payload_json TEXT NOT NULL,
+                synced INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS pos_restaurant_tables (
+                id TEXT PRIMARY KEY, floor_name TEXT NOT NULL, table_code TEXT NOT NULL,
+                seats INTEGER NOT NULL, x_pos REAL NOT NULL, y_pos REAL NOT NULL,
+                active_order_id TEXT, state TEXT NOT NULL
+            );
+
+            -- Phase 5: Manufacturing, Maintenance & Repairs
+            CREATE TABLE IF NOT EXISTS boms (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, product_id TEXT NOT NULL,
+                bom_type TEXT NOT NULL, qty TEXT NOT NULL DEFAULT '1', extra_unit_cost TEXT NOT NULL DEFAULT '0',
+                lines_json TEXT NOT NULL, byproducts_json TEXT NOT NULL DEFAULT '[]',
+                operations_json TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE TABLE IF NOT EXISTS work_centers (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                cost_per_hour TEXT NOT NULL, capacity INTEGER NOT NULL DEFAULT 1,
+                setup_mins INTEGER NOT NULL DEFAULT 0, cleanup_mins INTEGER NOT NULL DEFAULT 0,
+                oee_target_pct TEXT NOT NULL DEFAULT '85'
+            );
+            CREATE TABLE IF NOT EXISTS manufacturing_orders (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, number TEXT NOT NULL,
+                bom_id TEXT NOT NULL, product_id TEXT NOT NULL, qty_to_produce TEXT NOT NULL,
+                qty_produced TEXT NOT NULL DEFAULT '0', steps INTEGER NOT NULL DEFAULT 1,
+                state TEXT NOT NULL, subcontractor_id TEXT, wip_cost TEXT NOT NULL DEFAULT '0',
+                scheduled_start TEXT
+            );
+            CREATE TABLE IF NOT EXISTS work_orders (
+                id TEXT PRIMARY KEY, mo_id TEXT NOT NULL, work_center_id TEXT NOT NULL,
+                name TEXT NOT NULL, seq INTEGER NOT NULL, depends_on_id TEXT,
+                planned_mins INTEGER NOT NULL, actual_mins INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS maintenance_equipment (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                serial_no TEXT, work_center_id TEXT, warranty_expiry TEXT, mtbf_days INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS maintenance_requests (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, equipment_id TEXT NOT NULL,
+                kind TEXT NOT NULL, stage TEXT NOT NULL, scheduled_date TEXT,
+                completed_at TEXT, assignee_id TEXT
+            );
+            CREATE TABLE IF NOT EXISTS repair_orders (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, number TEXT NOT NULL,
+                partner_id TEXT NOT NULL, product_id TEXT NOT NULL, lot_serial_id TEXT,
+                under_warranty INTEGER NOT NULL DEFAULT 0, parts_json TEXT NOT NULL,
+                service_fee TEXT NOT NULL DEFAULT '0', state TEXT NOT NULL, invoice_id TEXT
+            );
+
+            -- Phase 6: Human Resources
+            CREATE TABLE IF NOT EXISTS hr_departments (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                parent_id TEXT, manager_id TEXT
+            );
+            CREATE TABLE IF NOT EXISTS hr_applicants (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, job_title TEXT NOT NULL,
+                name TEXT NOT NULL, email TEXT, phone TEXT, stage TEXT NOT NULL,
+                rating INTEGER NOT NULL DEFAULT 0, expected_salary TEXT, resume_attachment_id TEXT
+            );
+            CREATE TABLE IF NOT EXISTS hr_leave_types (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                paid INTEGER NOT NULL DEFAULT 1, requires_approval INTEGER NOT NULL DEFAULT 1,
+                accrual_per_month TEXT NOT NULL DEFAULT '0'
+            );
+            CREATE TABLE IF NOT EXISTS hr_leave_requests (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, employee_id TEXT NOT NULL,
+                leave_type_id TEXT NOT NULL, date_from TEXT NOT NULL, date_to TEXT NOT NULL,
+                days TEXT NOT NULL, state TEXT NOT NULL, approver_id TEXT
+            );
+            CREATE TABLE IF NOT EXISTS hr_attendance_punches (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, employee_id TEXT NOT NULL,
+                check_in TEXT NOT NULL, check_out TEXT, mode TEXT NOT NULL,
+                geo_lat_lon TEXT, worked_hours TEXT NOT NULL DEFAULT '0', overtime_hours TEXT NOT NULL DEFAULT '0'
+            );
+            CREATE TABLE IF NOT EXISTS hr_expense_claims (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, employee_id TEXT NOT NULL,
+                date TEXT NOT NULL, description TEXT NOT NULL, amount TEXT NOT NULL,
+                tax_rate TEXT NOT NULL DEFAULT '0', analytic_dist_json TEXT NOT NULL DEFAULT '[]',
+                receipt_attachment_id TEXT, state TEXT NOT NULL, posted_voucher_id TEXT
+            );
+            CREATE TABLE IF NOT EXISTS fleet_contracts (
+                id TEXT PRIMARY KEY, vehicle_id TEXT NOT NULL, kind TEXT NOT NULL,
+                vendor_id TEXT, start_date TEXT NOT NULL, end_date TEXT NOT NULL, recurring_cost TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS fleet_odometer_logs (
+                id TEXT PRIMARY KEY, vehicle_id TEXT NOT NULL, date TEXT NOT NULL, reading_km TEXT NOT NULL
+            );
+
+            -- Phase 7: Projects, Timesheets & Helpdesk
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                partner_id TEXT, analytic_account_id TEXT, budget_amount TEXT NOT NULL DEFAULT '0',
+                stages_json TEXT NOT NULL, milestones_json TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE TABLE IF NOT EXISTS project_tasks (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_task_id TEXT,
+                title TEXT NOT NULL, stage TEXT NOT NULL, assignee_ids_json TEXT NOT NULL DEFAULT '[]',
+                deadline TEXT, priority INTEGER NOT NULL DEFAULT 1,
+                planned_hours TEXT NOT NULL DEFAULT '0', blocked_by_json TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE TABLE IF NOT EXISTS timesheet_entries (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, employee_id TEXT NOT NULL,
+                project_id TEXT NOT NULL, task_id TEXT, work_date TEXT NOT NULL,
+                hours TEXT NOT NULL, hourly_cost TEXT NOT NULL, billable INTEGER NOT NULL DEFAULT 1,
+                billed_so_line_id TEXT, state TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS calendar_events (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, title TEXT NOT NULL,
+                start_at TEXT NOT NULL, end_at TEXT NOT NULL, rrule TEXT, attendees_json TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE TABLE IF NOT EXISTS helpdesk_tickets (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, number TEXT NOT NULL,
+                partner_id TEXT, subject TEXT NOT NULL, stage TEXT NOT NULL,
+                priority INTEGER NOT NULL DEFAULT 1, sla_deadline TEXT, assignee_id TEXT, rating INTEGER
+            );
+
+            -- Phase 8: Email & SMS Marketing
+            CREATE TABLE IF NOT EXISTS mailing_lists (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                is_dynamic INTEGER NOT NULL DEFAULT 0, segment_filter_json TEXT
+            );
+            CREATE TABLE IF NOT EXISTS mailing_contacts (
+                id TEXT PRIMARY KEY, list_id TEXT NOT NULL, partner_id TEXT,
+                email TEXT, phone TEXT, opt_in_at TEXT, bounced INTEGER NOT NULL DEFAULT 0,
+                unsubscribed INTEGER NOT NULL DEFAULT 0, dnd_blocked INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS email_campaigns (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                subject TEXT NOT NULL, preview_text TEXT, template_html TEXT NOT NULL,
+                template_text TEXT NOT NULL, ab_variant_b_json TEXT, utm_source TEXT,
+                utm_medium TEXT, utm_campaign TEXT, list_id TEXT NOT NULL,
+                scheduled_at TEXT, state TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sms_campaigns (
+                id TEXT PRIMARY KEY, company_id TEXT NOT NULL, name TEXT NOT NULL,
+                body_tpl TEXT NOT NULL, dlt_template_id TEXT, dlt_entity_id TEXT,
+                sender_id TEXT, list_id TEXT NOT NULL, scheduled_at TEXT, state TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS campaign_deliveries (
+                id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL, channel TEXT NOT NULL,
+                contact_id TEXT NOT NULL, recipient TEXT NOT NULL, provider_msg_id TEXT,
+                status TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            PRAGMA user_version = 10;
+            ",
+        )
+        .map_err(|e| format!("SQLite migration v10 error: {}", e))?;
+    }
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS stock_instances_index (
+            company_id TEXT NOT NULL,
+            instance_id TEXT NOT NULL,
+            part_id TEXT NOT NULL,
+            location_id TEXT NOT NULL,
+            serial TEXT NOT NULL,
+            batch TEXT NOT NULL,
+            status INTEGER NOT NULL,
+            quantity REAL NOT NULL,
+            expiry_date TEXT NOT NULL,
+            PRIMARY KEY (company_id, instance_id)
+        );
+        CREATE TABLE IF NOT EXISTS stock_history_log (
+            id TEXT PRIMARY KEY,
+            company_id TEXT NOT NULL,
+            instance_id TEXT NOT NULL,
+            code INTEGER NOT NULL,
+            delta_qty REAL NOT NULL,
+            new_qty REAL NOT NULL,
+            notes TEXT NOT NULL,
+            user TEXT NOT NULL,
+            timestamp_utc TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS build_orders_index (
+            company_id TEXT NOT NULL,
+            build_id TEXT NOT NULL,
+            reference TEXT NOT NULL,
+            part_id TEXT NOT NULL,
+            status INTEGER NOT NULL,
+            quantity REAL NOT NULL,
+            completed REAL NOT NULL,
+            PRIMARY KEY (company_id, build_id)
+        );
+        CREATE TABLE IF NOT EXISTS work_packages_index (
+            company_id TEXT NOT NULL,
+            wp_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            wp_type TEXT NOT NULL,
+            status TEXT NOT NULL,
+            start_date TEXT NOT NULL,
+            due_date TEXT NOT NULL,
+            done_ratio REAL NOT NULL,
+            PRIMARY KEY (company_id, wp_id)
+        );
+        CREATE TABLE IF NOT EXISTS time_entries_index (
+            company_id TEXT NOT NULL,
+            entry_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            wp_id TEXT NOT NULL,
+            employee_id TEXT NOT NULL,
+            spent_on TEXT NOT NULL,
+            hours REAL NOT NULL,
+            effective_cost REAL NOT NULL,
+            billable INTEGER NOT NULL,
+            billed_voucher_id TEXT NOT NULL,
+            PRIMARY KEY (company_id, entry_id)
+        );
+        ",
+    )
+    .map_err(|e| format!("SQLite tcinventory index table init error: {}", e))?;
     Ok(conn)
+}
+
+/// Atomically increments a document sequence in SQLite (`UPDATE ... RETURNING`) and returns the allocated number.
+#[allow(dead_code)]
+pub fn atomic_next_sequence(db_path: &Path, company_id: &str, code: &str) -> Result<u64, String> {
+    let conn = open_and_init(db_path)?;
+    let num: i64 = conn
+        .query_row(
+            "UPDATE document_sequences SET next_number = next_number + 1 WHERE company_id = ?1 AND code = ?2 RETURNING next_number - 1",
+            params![company_id, code],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("Sequence '{}' not found or failed: {}", code, e))?;
+    Ok(num.max(1) as u64)
 }
 
 pub fn save_workspace_to_sqlite(db_path: &Path, ws: &WorkspaceData) -> Result<(), String> {
@@ -101,6 +581,12 @@ pub fn save_workspace_to_sqlite(db_path: &Path, ws: &WorkspaceData) -> Result<()
         serde_json::to_string(&ws.saved_views).map_err(|e| e.to_string())?;
     let voucher_more_details_json =
         serde_json::to_string(&ws.voucher_more_details).map_err(|e| e.to_string())?;
+    let notifications_json =
+        serde_json::to_string(&ws.notifications).map_err(|e| e.to_string())?;
+    let backup_schedules_json =
+        serde_json::to_string(&ws.backup_schedules).map_err(|e| e.to_string())?;
+    let backup_history_json =
+        serde_json::to_string(&ws.backup_history).map_err(|e| e.to_string())?;
 
     let meta_pairs = [
         ("active_company_id", ws.active_company_id.as_str()),
@@ -121,6 +607,9 @@ pub fn save_workspace_to_sqlite(db_path: &Path, ws: &WorkspaceData) -> Result<()
         ("workspace_revision", rev_str.as_str()),
         ("saved_views_json", saved_views_json.as_str()),
         ("voucher_more_details_json", voucher_more_details_json.as_str()),
+        ("notifications_json", notifications_json.as_str()),
+        ("backup_schedules_json", backup_schedules_json.as_str()),
+        ("backup_history_json", backup_history_json.as_str()),
     ];
     for (k, v) in meta_pairs {
         tx.execute(
@@ -136,6 +625,16 @@ pub fn save_workspace_to_sqlite(db_path: &Path, ws: &WorkspaceData) -> Result<()
     tx.execute("DELETE FROM ledgers_index", [])
         .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM vouchers_index", [])
+        .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM stock_instances_index", [])
+        .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM stock_history_log", [])
+        .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM build_orders_index", [])
+        .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM work_packages_index", [])
+        .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM time_entries_index", [])
         .map_err(|e| e.to_string())?;
 
     let now = chrono::Utc::now().to_rfc3339();
@@ -177,8 +676,98 @@ pub fn save_workspace_to_sqlite(db_path: &Path, ws: &WorkspaceData) -> Result<()
                     v.voucher_number,
                     v.date,
                     v.voucher_type.label(),
-                    v.grand_total,
+                    crate::models::dec_to_f64(v.grand_total),
                     v_json
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        for si in &c.tcinventory.stock_instances {
+            tx.execute(
+                "INSERT OR REPLACE INTO stock_instances_index (company_id, instance_id, part_id, location_id, serial, batch, status, quantity, expiry_date)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    c.id,
+                    si.id,
+                    si.part_id,
+                    si.location_id,
+                    si.serial.as_deref().unwrap_or(""),
+                    si.batch,
+                    si.status.code(),
+                    crate::models::dec_to_f64(si.quantity),
+                    si.expiry_date.as_deref().unwrap_or("")
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        for h in &c.tcinventory.stock_history {
+            tx.execute(
+                "INSERT OR REPLACE INTO stock_history_log (id, company_id, instance_id, code, delta_qty, new_qty, notes, user, timestamp_utc)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    h.id,
+                    c.id,
+                    h.instance_id,
+                    h.code.code(),
+                    crate::models::dec_to_f64(h.delta_qty),
+                    crate::models::dec_to_f64(h.new_qty),
+                    h.notes,
+                    h.user,
+                    h.timestamp_utc
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        for bo in &c.tcinventory.build_orders {
+            tx.execute(
+                "INSERT OR REPLACE INTO build_orders_index (company_id, build_id, reference, part_id, status, quantity, completed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    c.id,
+                    bo.id,
+                    bo.reference,
+                    bo.part_id,
+                    bo.status.code(),
+                    crate::models::dec_to_f64(bo.quantity),
+                    crate::models::dec_to_f64(bo.completed)
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        for wp in &c.tcproject.work_packages {
+            tx.execute(
+                "INSERT OR REPLACE INTO work_packages_index (company_id, wp_id, project_id, subject, wp_type, status, start_date, due_date, done_ratio)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    c.id,
+                    wp.id,
+                    wp.project_id,
+                    wp.subject,
+                    wp.wp_type.label(),
+                    wp.status.label(),
+                    wp.start_date.as_deref().unwrap_or(""),
+                    wp.due_date.as_deref().unwrap_or(""),
+                    crate::models::dec_to_f64(wp.effective_done_ratio())
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        for te in &c.tcproject.time_entries {
+            tx.execute(
+                "INSERT OR REPLACE INTO time_entries_index (company_id, entry_id, project_id, wp_id, employee_id, spent_on, hours, effective_cost, billable, billed_voucher_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    c.id,
+                    te.id,
+                    te.project_id,
+                    te.wp_id,
+                    te.employee_id,
+                    te.spent_on,
+                    crate::models::dec_to_f64(te.hours),
+                    crate::models::dec_to_f64(te.effective_cost()),
+                    if te.billable { 1i32 } else { 0i32 },
+                    te.billed_voucher_id.as_deref().unwrap_or("")
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -273,6 +862,18 @@ pub fn load_workspace_from_sqlite(db_path: &Path) -> Result<Option<WorkspaceData
         get_meta("voucher_more_details_json")
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+    let notifications: Vec<tcraft_acct_parity::AppNotification> =
+        get_meta("notifications_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+    let backup_schedules: Vec<tcraft_acct_parity::BackupScheduleSpec> =
+        get_meta("backup_schedules_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+    let backup_history: Vec<tcraft_acct_parity::BackupRecordEntry> =
+        get_meta("backup_history_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
 
     Ok(Some(WorkspaceData {
         companies,
@@ -294,6 +895,9 @@ pub fn load_workspace_from_sqlite(db_path: &Path) -> Result<Option<WorkspaceData
         workspace_revision,
         saved_views,
         voucher_more_details,
+        notifications,
+        backup_schedules,
+        backup_history,
     }))
 }
 
@@ -710,7 +1314,7 @@ mod tests {
         comp.currencies.push(CurrencyMaster {
             symbol: "$".into(),
             formal_name: "USD".into(),
-            rate_per_base: 84.5,
+            rate_per_base: crate::models::dec(84.5),
         });
         comp.bank_accounts.push(BankAccount {
             id: "bank_test".into(),
@@ -724,7 +1328,7 @@ mod tests {
             upi_merchant_name: "Test Merchant".into(),
             is_default: false,
             cheque_printing_enabled: true,
-            opening_balance: 75000.0,
+            opening_balance: crate::models::dec(75000.0),
             portal_url: "https://retail.onlinesbi.sbi".into(),
             cheque_books: Vec::new(),
         });
@@ -732,7 +1336,7 @@ mod tests {
             id: "l_test_db".into(),
             name: "SQLite Test Customer".into(),
             group: "Sundry Debtors".into(),
-            opening_balance: 12500.0,
+            opening_balance: crate::models::dec(12500.0),
             opening_drcr: DrCr::Dr,
             gstin: "29AABCT9999F1Z5".into(),
             state: "Karnataka".into(),
@@ -741,8 +1345,8 @@ mod tests {
             address: "MG Road".into(),
             phone: "9999999999".into(),
             email: "cust@test.in".into(),
-            credit_limit: 100000.0,
-            gst_rate: 18.0,
+            credit_limit: crate::models::dec(100000.0),
+            gst_rate: crate::models::dec(18.0),
             is_bank_ledger: false,
             maintain_bill_by_bill: true,
             default_credit_days: 45,
@@ -756,11 +1360,11 @@ mod tests {
             godown: "Main".into(),
             hsn_sac: "998314".into(),
             taxability: Taxability::Taxable,
-            gst_rate: 18.0,
-            cess_rate: 0.0,
-            opening_qty: 5.0,
-            opening_rate: 1000.0,
-            standard_selling_price: 1500.0,
+            gst_rate: crate::models::dec(18.0),
+            cess_rate: crate::models::Decimal::ZERO,
+            opening_qty: crate::models::dec(5.0),
+            opening_rate: crate::models::dec(1000.0),
+            standard_selling_price: crate::models::dec(1500.0),
             is_service: true,
             barcode: String::new(),
         });
@@ -774,13 +1378,13 @@ mod tests {
             esi_number: "ESI12345".into(),
             bank_account: "1122334455".into(),
             ifsc_code: "HDFC0000123".into(),
-            monthly_basic: 80000.0,
-            hra: 32000.0,
-            conveyance: 3000.0,
+            monthly_basic: crate::models::dec(80000.0),
+            hra: crate::models::dec(32000.0),
+            conveyance: crate::models::dec(3000.0),
             pf_applicable: true,
             esi_applicable: false,
             pt_applicable: true,
-            tds_monthly: 5000.0,
+            tds_monthly: crate::models::dec(5000.0),
         });
         comp.vouchers.push(Voucher {
             id: "v_test_db".into(),
@@ -800,13 +1404,13 @@ mod tests {
                 VoucherLedgerEntry {
                     ledger_id: "l_test_db".into(),
                     drcr: DrCr::Dr,
-                    amount: 11800.0,
+                    amount: crate::models::dec(11800.0),
                     cost_centre: "R&D Division".into(),
                 },
                 VoucherLedgerEntry {
                     ledger_id: "l_sales".into(),
                     drcr: DrCr::Cr,
-                    amount: 11800.0,
+                    amount: crate::models::dec(11800.0),
                     cost_centre: String::new(),
                 },
             ],
@@ -815,24 +1419,24 @@ mod tests {
                 description: "SQLite Widget".into(),
                 hsn_sac: "998314".into(),
                 godown: "Main".into(),
-                qty: 10.0,
+                qty: crate::models::dec(10.0),
                 unit: "HRS".into(),
-                rate: 1000.0,
-                discount_pct: 0.0,
-                taxable_value: 10000.0,
-                gst_rate: 18.0,
-                cgst: 900.0,
-                sgst: 900.0,
-                igst: 0.0,
-                cess: 0.0,
-                total: 11800.0,
+                rate: crate::models::dec(1000.0),
+                discount_pct: crate::models::Decimal::ZERO,
+                taxable_value: crate::models::dec(10000.0),
+                gst_rate: crate::models::dec(18.0),
+                cgst: crate::models::dec(900.0),
+                sgst: crate::models::dec(900.0),
+                igst: crate::models::Decimal::ZERO,
+                cess: crate::models::Decimal::ZERO,
+                total: crate::models::dec(11800.0),
             }],
-            total_taxable: 10000.0,
-            total_cgst: 900.0,
-            total_sgst: 900.0,
-            total_igst: 0.0,
-            total_cess: 0.0,
-            grand_total: 11800.0,
+            total_taxable: crate::models::dec(10000.0),
+            total_cgst: crate::models::dec(900.0),
+            total_sgst: crate::models::dec(900.0),
+            total_igst: crate::models::Decimal::ZERO,
+            total_cess: crate::models::Decimal::ZERO,
+            grand_total: crate::models::dec(11800.0),
             narration: "Persisted via SQLite".into(),
             irn: "IRN123".into(),
             ack_no: "ACK123".into(),
@@ -848,11 +1452,12 @@ mod tests {
                 reference_type: BillReferenceType::NewRef,
                 credit_period_days: 45,
                 due_date: "2027-01-13".into(),
-                amount: 11800.0,
+                amount: crate::models::dec(11800.0),
                 drcr: DrCr::Dr,
             }],
             bank_tx_type: crate::models::BankTransactionType::Cheque,
-            round_off: 0.0,
+            round_off: crate::models::Decimal::ZERO,
+            ..Default::default()
         });
         comp.edit_logs.push(EditLogEntry {
             timestamp: "2026-11-29T12:00:00Z".into(),
@@ -869,8 +1474,10 @@ mod tests {
         export_database_as_json(&db_path, &json_path).unwrap();
         let from_json = import_database_from_json(&json_path).unwrap();
 
-        // 4. Verify SQLite index tables directly via SQL queries
+        // 4. Verify SQLite index tables and schema version directly via SQL queries
         let conn = Connection::open(&db_path).unwrap();
+        let schema_ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(schema_ver, 10, "SQLite schema must migrate cleanly to PRAGMA user_version = 10");
         let ledger_count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM ledgers_index WHERE company_id = 'comp_1' AND ledger_id = 'l_test_db'",
@@ -903,7 +1510,7 @@ mod tests {
             assert!(c.bank_accounts.iter().any(|b| b.id == "bank_test"));
             assert!(c.ledgers.iter().any(|l| l.id == "l_test_db" && l.maintain_bill_by_bill && l.default_credit_days == 45));
             assert!(c.stock_items.iter().any(|i| i.id == "item_test_db" && i.is_service));
-            assert!(c.employees.iter().any(|e| e.id == "emp_test_db" && (e.monthly_basic - 80000.0).abs() < 0.01));
+            assert!(c.employees.iter().any(|e| e.id == "emp_test_db" && (e.monthly_basic - crate::models::dec(80000.0)).abs() < crate::models::dec(0.01)));
             let v = c.vouchers.iter().find(|v| v.id == "v_test_db").expect("Voucher persisted");
             assert_eq!(v.bill_allocations.len(), 1);
             assert_eq!(v.bill_allocations[0].bill_name, "DB-INV-001");

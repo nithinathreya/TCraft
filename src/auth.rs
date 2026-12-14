@@ -23,6 +23,16 @@ pub struct AuthUser {
     pub active: bool,
     pub created_at: String,
     pub created_by: String,
+    #[serde(default)]
+    pub totp_secret_enc: String,
+    #[serde(default)]
+    pub mfa_enabled: bool,
+    #[serde(default)]
+    pub recovery_codes_hash: Vec<String>,
+    #[serde(default)]
+    pub reset_token_hash: String,
+    #[serde(default)]
+    pub reset_token_expires_at: i64,
 }
 
 const PBKDF2_ITERS: u32 = 100_000;
@@ -145,6 +155,11 @@ pub fn create_auth_user(
         active: true,
         created_at: now.format("%Y-%m-%d %H:%M UTC").to_string(),
         created_by: created_by.to_string(),
+        totp_secret_enc: String::new(),
+        mfa_enabled: false,
+        recovery_codes_hash: Vec::new(),
+        reset_token_hash: String::new(),
+        reset_token_expires_at: 0,
     })
 }
 
@@ -217,6 +232,96 @@ pub fn default_developer_admin() -> AuthUser {
     .expect("valid default dev admin")
 }
 
+/// Generates a 160-bit hex TOTP secret and 6 hashed recovery codes.
+pub fn enable_user_mfa(user: &mut AuthUser) -> (String, Vec<String>) {
+    let secret_hex = csprng_hex(20);
+    user.totp_secret_enc = secret_hex.clone();
+    user.mfa_enabled = true;
+    let mut plain_codes = Vec::new();
+    let mut hashes = Vec::new();
+    for _ in 0..6 {
+        let code = csprng_hex(4).to_uppercase();
+        let mut h = Sha256::new();
+        h.update(code.as_bytes());
+        hashes.push(format!("{:x}", h.finalize()));
+        plain_codes.push(code);
+    }
+    user.recovery_codes_hash = hashes;
+    (secret_hex, plain_codes)
+}
+
+/// Computes a 6-digit RFC 6238 TOTP code for a given Unix timestamp (30s step, HMAC-SHA256).
+pub fn compute_totp_code(secret_hex: &str, unix_secs: i64) -> String {
+    let step = (unix_secs / 30) as u64;
+    let msg = step.to_be_bytes();
+    let digest = hmac_sha256(secret_hex.as_bytes(), &msg);
+    let offset = (digest[31] & 0x0f) as usize;
+    let bin_code = (((digest[offset] & 0x7f) as u32) << 24)
+        | ((digest[offset + 1] as u32) << 16)
+        | ((digest[offset + 2] as u32) << 8)
+        | (digest[offset + 3] as u32);
+    format!("{:06}", bin_code % 1_000_000)
+}
+
+/// Verifies a 6-digit TOTP code (±1 step clock skew) or a one-time recovery code.
+pub fn verify_totp_code(user: &mut AuthUser, code: &str, now_unix: i64) -> bool {
+    if !user.mfa_enabled || user.totp_secret_enc.is_empty() {
+        return true;
+    }
+    let clean = code.trim();
+    for delta in [-30i64, 0, 30] {
+        let expected = compute_totp_code(&user.totp_secret_enc, now_unix + delta);
+        if constant_time_eq(clean.as_bytes(), expected.as_bytes()) {
+            return true;
+        }
+    }
+    let mut h = Sha256::new();
+    h.update(clean.to_uppercase().as_bytes());
+    let cand = format!("{:x}", h.finalize());
+    if let Some(pos) = user.recovery_codes_hash.iter().position(|x| constant_time_eq(x.as_bytes(), cand.as_bytes())) {
+        user.recovery_codes_hash.remove(pos);
+        return true;
+    }
+    false
+}
+
+/// Issues a 15-minute time-limited password reset token and stores its SHA-256 hash.
+pub fn issue_password_reset_token(user: &mut AuthUser, now_unix: i64) -> String {
+    let token = csprng_hex(16);
+    let mut h = Sha256::new();
+    h.update(token.as_bytes());
+    user.reset_token_hash = format!("{:x}", h.finalize());
+    user.reset_token_expires_at = now_unix + 900;
+    token
+}
+
+/// Verifies a password reset token and updates the user's password if valid and unexpired.
+pub fn reset_password_with_token(
+    user: &mut AuthUser,
+    token: &str,
+    new_password: &str,
+    now_unix: i64,
+) -> Result<(), String> {
+    if user.reset_token_hash.is_empty() || now_unix > user.reset_token_expires_at {
+        return Err("Reset token is missing or expired".into());
+    }
+    if new_password.len() < 6 {
+        return Err("New password must be at least 6 characters".into());
+    }
+    let mut h = Sha256::new();
+    h.update(token.trim().as_bytes());
+    let cand = format!("{:x}", h.finalize());
+    if !constant_time_eq(cand.as_bytes(), user.reset_token_hash.as_bytes()) {
+        return Err("Invalid reset token".into());
+    }
+    let new_salt = csprng_hex(16);
+    user.password_hash = hash_password(new_password, &new_salt);
+    user.salt = new_salt;
+    user.reset_token_hash.clear();
+    user.reset_token_expires_at = 0;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,5 +370,19 @@ mod tests {
         // Authenticate works with right password and fails with wrong password
         assert!(authenticate(&users, "priya", "pass4567").is_ok());
         assert!(authenticate(&users, "priya", "wrong").is_err());
+
+        // MFA TOTP & recovery code & password reset
+        let mut mfa_user = acct;
+        let (secret, recovery) = enable_user_mfa(&mut mfa_user);
+        let now = 1_700_000_000i64;
+        let code = compute_totp_code(&secret, now);
+        assert!(verify_totp_code(&mut mfa_user, &code, now));
+        assert!(!verify_totp_code(&mut mfa_user, "000000", now));
+        assert!(verify_totp_code(&mut mfa_user, &recovery[0], now));
+        assert!(!verify_totp_code(&mut mfa_user, &recovery[0], now));
+
+        let tok = issue_password_reset_token(&mut mfa_user, now);
+        reset_password_with_token(&mut mfa_user, &tok, "newpass99", now + 60).unwrap();
+        assert!(verify_password(&mfa_user, "newpass99"));
     }
 }

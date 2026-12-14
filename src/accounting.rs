@@ -1,5 +1,5 @@
 use crate::gst::round2;
-use crate::models::{Company, DrCr, GroupNature, Ledger, VoucherType};
+use crate::models::{dec, next_unique_id, Company, Decimal, DrCr, GroupNature, Ledger, Voucher, VoucherType};
 use dashmap::DashMap;
 use rayon::prelude::*;
 use serde::Serialize;
@@ -12,12 +12,12 @@ pub struct LedgerBalance {
     pub ledger_name: String,
     pub group: String,
     pub nature: GroupNature,
-    pub opening_dr: f64,
-    pub opening_cr: f64,
-    pub period_dr: f64,
-    pub period_cr: f64,
-    pub closing_dr: f64,
-    pub closing_cr: f64,
+    pub opening_dr: Decimal,
+    pub opening_cr: Decimal,
+    pub period_dr: Decimal,
+    pub period_cr: Decimal,
+    pub closing_dr: Decimal,
+    pub closing_cr: Decimal,
 }
 
 #[allow(dead_code)]
@@ -28,43 +28,43 @@ pub struct StockSummaryRow {
     pub group: String,
     pub unit: String,
     pub hsn_sac: String,
-    pub opening_qty: f64,
-    pub inward_qty: f64,
-    pub outward_qty: f64,
-    pub closing_qty: f64,
-    pub avg_rate: f64,
-    pub closing_value: f64,
+    pub opening_qty: Decimal,
+    pub inward_qty: Decimal,
+    pub outward_qty: Decimal,
+    pub closing_qty: Decimal,
+    pub avg_rate: Decimal,
+    pub closing_value: Decimal,
 }
 
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct FinancialSummary {
     pub trial_balance: Vec<LedgerBalance>,
-    pub total_opening_dr: f64,
-    pub total_opening_cr: f64,
-    pub total_period_dr: f64,
-    pub total_period_cr: f64,
-    pub total_closing_dr: f64,
-    pub total_closing_cr: f64,
-    pub sales_total: f64,
-    pub purchase_total: f64,
-    pub direct_income: f64,
-    pub direct_expense: f64,
-    pub indirect_income: f64,
-    pub indirect_expense: f64,
-    pub opening_stock_value: f64,
-    pub closing_stock_value: f64,
-    pub gross_profit: f64,
-    pub net_profit: f64,
-    pub total_assets: f64,
-    pub total_liabilities: f64,
-    pub current_assets: f64,
-    pub current_liabilities: f64,
-    pub cash_and_bank: f64,
-    pub debtors_total: f64,
-    pub creditors_total: f64,
-    pub total_debt: f64,
-    pub capital_total: f64,
+    pub total_opening_dr: Decimal,
+    pub total_opening_cr: Decimal,
+    pub total_period_dr: Decimal,
+    pub total_period_cr: Decimal,
+    pub total_closing_dr: Decimal,
+    pub total_closing_cr: Decimal,
+    pub sales_total: Decimal,
+    pub purchase_total: Decimal,
+    pub direct_income: Decimal,
+    pub direct_expense: Decimal,
+    pub indirect_income: Decimal,
+    pub indirect_expense: Decimal,
+    pub opening_stock_value: Decimal,
+    pub closing_stock_value: Decimal,
+    pub gross_profit: Decimal,
+    pub net_profit: Decimal,
+    pub total_assets: Decimal,
+    pub total_liabilities: Decimal,
+    pub current_assets: Decimal,
+    pub current_liabilities: Decimal,
+    pub cash_and_bank: Decimal,
+    pub debtors_total: Decimal,
+    pub creditors_total: Decimal,
+    pub total_debt: Decimal,
+    pub capital_total: Decimal,
     pub stock_summary: Vec<StockSummaryRow>,
 }
 
@@ -80,12 +80,16 @@ pub fn group_nature(company: &Company, group_name: &str) -> GroupNature {
 pub fn compute_stock_summary(company: &Company, include_post_dated: bool) -> Vec<StockSummaryRow> {
     let mut rows = Vec::new();
     for item in &company.stock_items {
-        let mut inward_qty = 0.0;
+        let mut inward_qty = Decimal::ZERO;
         let mut inward_val = item.opening_qty * item.opening_rate;
-        let mut outward_qty = 0.0;
+        let mut outward_qty = Decimal::ZERO;
 
         for v in &company.vouchers {
-            if v.is_optional || v.is_cancelled || (v.is_post_dated && !include_post_dated) {
+            if v.is_optional
+                || v.is_cancelled
+                || v.is_proforma
+                || (v.is_post_dated && !include_post_dated)
+            {
                 continue;
             }
             for line in &v.items {
@@ -120,9 +124,9 @@ pub fn compute_stock_summary(company: &Company, include_post_dated: bool) -> Vec
             }
         }
 
-        let closing_qty = (item.opening_qty + inward_qty - outward_qty).max(0.0);
+        let closing_qty = (item.opening_qty + inward_qty - outward_qty).max(Decimal::ZERO);
         let total_in_qty = item.opening_qty + inward_qty;
-        let avg_rate = if total_in_qty > 0.0 {
+        let avg_rate = if total_in_qty > Decimal::ZERO {
             round2(inward_val / total_in_qty)
         } else {
             item.opening_rate
@@ -150,8 +154,8 @@ pub fn compute_financials(company: &Company, include_post_dated: bool) -> Financ
     let mut map: BTreeMap<String, LedgerBalance> = BTreeMap::new();
     for l in &company.ledgers {
         let (odr, ocr) = match l.opening_drcr {
-            DrCr::Dr => (l.opening_balance, 0.0),
-            DrCr::Cr => (0.0, l.opening_balance),
+            DrCr::Dr => (l.opening_balance, Decimal::ZERO),
+            DrCr::Cr => (Decimal::ZERO, l.opening_balance),
         };
         map.insert(
             l.id.clone(),
@@ -162,8 +166,8 @@ pub fn compute_financials(company: &Company, include_post_dated: bool) -> Financ
                 nature: group_nature(company, &l.group),
                 opening_dr: odr,
                 opening_cr: ocr,
-                period_dr: 0.0,
-                period_cr: 0.0,
+                period_dr: Decimal::ZERO,
+                period_cr: Decimal::ZERO,
                 closing_dr: odr,
                 closing_cr: ocr,
             },
@@ -171,18 +175,19 @@ pub fn compute_financials(company: &Company, include_post_dated: bool) -> Financ
     }
 
     // Parallel aggregation of voucher entries across CPU cores via Rayon
-    let period_totals: HashMap<String, (f64, f64)> = company
+    let period_totals: HashMap<String, (Decimal, Decimal)> = company
         .vouchers
         .par_iter()
         .filter(|v| {
             !v.is_optional
                 && !v.is_cancelled
+                && !v.is_proforma
                 && (!v.is_post_dated || include_post_dated)
                 && v.voucher_type.affects_accounts()
         })
-        .fold(HashMap::<String, (f64, f64)>::new, |mut acc, v| {
+        .fold(HashMap::<String, (Decimal, Decimal)>::new, |mut acc, v| {
             for e in &v.entries {
-                let entry = acc.entry(e.ledger_id.clone()).or_insert((0.0, 0.0));
+                let entry = acc.entry(e.ledger_id.clone()).or_insert((Decimal::ZERO, Decimal::ZERO));
                 match e.drcr {
                     DrCr::Dr => entry.0 = round2(entry.0 + e.amount),
                     DrCr::Cr => entry.1 = round2(entry.1 + e.amount),
@@ -192,7 +197,7 @@ pub fn compute_financials(company: &Company, include_post_dated: bool) -> Financ
         })
         .reduce(HashMap::new, |mut a, b| {
             for (k, (dr, cr)) in b {
-                let e = a.entry(k).or_insert((0.0, 0.0));
+                let e = a.entry(k).or_insert((Decimal::ZERO, Decimal::ZERO));
                 e.0 = round2(e.0 + dr);
                 e.1 = round2(e.1 + cr);
             }
@@ -207,36 +212,36 @@ pub fn compute_financials(company: &Company, include_post_dated: bool) -> Financ
     }
 
     let mut trial_balance = Vec::new();
-    let mut total_opening_dr = 0.0;
-    let mut total_opening_cr = 0.0;
-    let mut total_period_dr = 0.0;
-    let mut total_period_cr = 0.0;
-    let mut total_closing_dr = 0.0;
-    let mut total_closing_cr = 0.0;
+    let mut total_opening_dr = Decimal::ZERO;
+    let mut total_opening_cr = Decimal::ZERO;
+    let mut total_period_dr = Decimal::ZERO;
+    let mut total_period_cr = Decimal::ZERO;
+    let mut total_closing_dr = Decimal::ZERO;
+    let mut total_closing_cr = Decimal::ZERO;
 
-    let mut sales_total = 0.0;
-    let mut purchase_total = 0.0;
-    let mut direct_income = 0.0;
-    let mut direct_expense = 0.0;
-    let mut indirect_income = 0.0;
-    let mut indirect_expense = 0.0;
-    let mut total_assets = 0.0;
-    let mut total_liabilities = 0.0;
-    let mut current_assets = 0.0;
-    let mut current_liabilities = 0.0;
-    let mut cash_and_bank = 0.0;
-    let mut debtors_total = 0.0;
-    let mut creditors_total = 0.0;
-    let mut total_debt = 0.0;
-    let mut capital_total = 0.0;
+    let mut sales_total = Decimal::ZERO;
+    let mut purchase_total = Decimal::ZERO;
+    let mut direct_income = Decimal::ZERO;
+    let mut direct_expense = Decimal::ZERO;
+    let mut indirect_income = Decimal::ZERO;
+    let mut indirect_expense = Decimal::ZERO;
+    let mut total_assets = Decimal::ZERO;
+    let mut total_liabilities = Decimal::ZERO;
+    let mut current_assets = Decimal::ZERO;
+    let mut current_liabilities = Decimal::ZERO;
+    let mut cash_and_bank = Decimal::ZERO;
+    let mut debtors_total = Decimal::ZERO;
+    let mut creditors_total = Decimal::ZERO;
+    let mut total_debt = Decimal::ZERO;
+    let mut capital_total = Decimal::ZERO;
 
     for mut lb in map.into_values() {
         let net_dr = (lb.opening_dr + lb.period_dr) - (lb.opening_cr + lb.period_cr);
-        if net_dr >= 0.0 {
+        if net_dr >= Decimal::ZERO {
             lb.closing_dr = round2(net_dr);
-            lb.closing_cr = 0.0;
+            lb.closing_cr = Decimal::ZERO;
         } else {
-            lb.closing_dr = 0.0;
+            lb.closing_dr = Decimal::ZERO;
             lb.closing_cr = round2(-net_dr);
         }
 
@@ -312,9 +317,9 @@ pub fn compute_financials(company: &Company, include_post_dated: bool) -> Financ
         stock_summary
             .iter()
             .map(|r| r.opening_qty * r.avg_rate)
-            .sum::<f64>(),
+            .sum::<Decimal>(),
     );
-    let closing_stock_value = round2(stock_summary.iter().map(|r| r.closing_value).sum::<f64>());
+    let closing_stock_value = round2(stock_summary.iter().map(|r| r.closing_value).sum::<Decimal>());
 
     let gross_profit = round2(
         (sales_total + direct_income + closing_stock_value)
@@ -358,13 +363,13 @@ pub fn compute_financials(company: &Company, include_post_dated: bool) -> Financ
     }
 }
 
-pub fn ledger_closing_balance(company: &Company, ledger: &Ledger) -> (f64, DrCr) {
+pub fn ledger_closing_balance(company: &Company, ledger: &Ledger) -> (Decimal, DrCr) {
     let mut bal = match ledger.opening_drcr {
         DrCr::Dr => ledger.opening_balance,
         DrCr::Cr => -ledger.opening_balance,
     };
     for v in &company.vouchers {
-        if v.is_optional || v.is_cancelled || v.is_post_dated {
+        if v.is_optional || v.is_cancelled || v.is_proforma || v.is_post_dated {
             continue;
         }
         if !v.voucher_type.affects_accounts() {
@@ -379,7 +384,7 @@ pub fn ledger_closing_balance(company: &Company, ledger: &Ledger) -> (f64, DrCr)
             }
         }
     }
-    if bal >= 0.0 {
+    if bal >= Decimal::ZERO {
         (round2(bal), DrCr::Dr)
     } else {
         (round2(-bal), DrCr::Cr)
@@ -394,9 +399,9 @@ pub struct LedgerStatementLine {
     pub voucher_number: String,
     pub voucher_type: String,
     pub particulars: String,
-    pub debit: f64,
-    pub credit: f64,
-    pub running_balance: f64,
+    pub debit: Decimal,
+    pub credit: Decimal,
+    pub running_balance: Decimal,
     pub running_drcr: DrCr,
 }
 
@@ -405,12 +410,12 @@ pub struct LedgerStatementLine {
 pub struct LedgerStatement {
     pub ledger_id: String,
     pub ledger_name: String,
-    pub opening_balance: f64,
+    pub opening_balance: Decimal,
     pub opening_drcr: DrCr,
     pub lines: Vec<LedgerStatementLine>,
-    pub total_debit: f64,
-    pub total_credit: f64,
-    pub closing_balance: f64,
+    pub total_debit: Decimal,
+    pub total_credit: Decimal,
+    pub closing_balance: Decimal,
     pub closing_drcr: DrCr,
 }
 
@@ -433,6 +438,7 @@ pub fn compute_ledger_statement(
         .filter(|v| {
             !v.is_optional
                 && !v.is_cancelled
+                && !v.is_proforma
                 && (!v.is_post_dated || include_post_dated)
                 && v.voucher_type.affects_accounts()
         })
@@ -454,11 +460,11 @@ pub fn compute_ledger_statement(
     }
 
     let opening_balance = round2(running_net.abs());
-    let opening_drcr = if running_net >= 0.0 { DrCr::Dr } else { DrCr::Cr };
+    let opening_drcr = if running_net >= Decimal::ZERO { DrCr::Dr } else { DrCr::Cr };
 
     let mut lines = Vec::new();
-    let mut total_debit = 0.0;
-    let mut total_credit = 0.0;
+    let mut total_debit = Decimal::ZERO;
+    let mut total_credit = Decimal::ZERO;
 
     for v in active_vouchers {
         if !from_date.trim().is_empty() && v.date.as_str() < from_date.trim() {
@@ -470,8 +476,8 @@ pub fn compute_ledger_statement(
         for e in &v.entries {
             if e.ledger_id == ledger_id {
                 let (dr, cr) = match e.drcr {
-                    DrCr::Dr => (e.amount, 0.0),
-                    DrCr::Cr => (0.0, e.amount),
+                    DrCr::Dr => (e.amount, Decimal::ZERO),
+                    DrCr::Cr => (Decimal::ZERO, e.amount),
                 };
                 total_debit = round2(total_debit + dr);
                 total_credit = round2(total_credit + cr);
@@ -505,7 +511,7 @@ pub fn compute_ledger_statement(
                     debit: round2(dr),
                     credit: round2(cr),
                     running_balance: round2(running_net.abs()),
-                    running_drcr: if running_net >= 0.0 { DrCr::Dr } else { DrCr::Cr },
+                    running_drcr: if running_net >= Decimal::ZERO { DrCr::Dr } else { DrCr::Cr },
                 });
             }
         }
@@ -520,14 +526,14 @@ pub fn compute_ledger_statement(
         total_debit,
         total_credit,
         closing_balance: round2(running_net.abs()),
-        closing_drcr: if running_net >= 0.0 { DrCr::Dr } else { DrCr::Cr },
+        closing_drcr: if running_net >= Decimal::ZERO { DrCr::Dr } else { DrCr::Cr },
     })
 }
 
 /// Lock-free concurrent cache of ledger closing balances backed by `DashMap`
 /// for multi-threaded API & UI reads/writes without global map locking.
 pub struct LedgerBalanceCache {
-    balances: DashMap<String, (f64, DrCr)>,
+    balances: DashMap<String, (Decimal, DrCr)>,
 }
 
 impl LedgerBalanceCache {
@@ -538,7 +544,7 @@ impl LedgerBalanceCache {
     }
 
     pub fn refresh(&self, company: &Company) {
-        let computed: Vec<(String, (f64, DrCr))> = company
+        let computed: Vec<(String, (Decimal, DrCr))> = company
             .ledgers
             .par_iter()
             .map(|l| (l.id.clone(), ledger_closing_balance(company, l)))
@@ -550,7 +556,7 @@ impl LedgerBalanceCache {
     }
 
     #[allow(dead_code)]
-    pub fn get(&self, ledger_id: &str) -> Option<(f64, DrCr)> {
+    pub fn get(&self, ledger_id: &str) -> Option<(Decimal, DrCr)> {
         self.balances.get(ledger_id).map(|v| *v.value())
     }
 }
@@ -558,57 +564,60 @@ impl LedgerBalanceCache {
 #[derive(Debug, Clone, Serialize)]
 pub struct RatioAnalysisSummary {
     // Principal Groups
-    pub working_capital: f64,
-    pub cogs: f64,
-    pub fixed_assets: f64,
-    pub capital_employed: f64,
+    pub working_capital: Decimal,
+    pub cogs: Decimal,
+    pub fixed_assets: Decimal,
+    pub capital_employed: Decimal,
     // Liquidity Ratios
-    pub current_ratio: f64,
-    pub quick_ratio: f64,
-    pub cash_ratio: f64,
-    pub net_working_capital_pct: f64,
+    pub current_ratio: Decimal,
+    pub quick_ratio: Decimal,
+    pub cash_ratio: Decimal,
+    pub net_working_capital_pct: Decimal,
     // Solvency & Leverage Ratios
-    pub debt_to_equity: f64,
-    pub debt_to_assets: f64,
-    pub proprietary_ratio_pct: f64,
-    pub debtors_to_creditors: f64,
+    pub debt_to_equity: Decimal,
+    pub debt_to_assets: Decimal,
+    pub proprietary_ratio_pct: Decimal,
+    pub debtors_to_creditors: Decimal,
     // Profitability Ratios
-    pub gross_profit_pct: f64,
-    pub net_profit_pct: f64,
-    pub operating_profit_pct: f64,
-    pub operating_cost_pct: f64,
-    pub roi_pct: f64,
-    pub roa_pct: f64,
-    pub roce_pct: f64,
+    pub gross_profit_pct: Decimal,
+    pub net_profit_pct: Decimal,
+    pub operating_profit_pct: Decimal,
+    pub operating_cost_pct: Decimal,
+    pub roi_pct: Decimal,
+    pub roa_pct: Decimal,
+    pub roce_pct: Decimal,
     // Efficiency / Turnover Ratios
-    pub working_capital_turnover: f64,
-    pub inventory_turnover: f64,
-    pub inventory_days: f64,
-    pub debtors_turnover: f64,
-    pub receivable_days: f64,
-    pub creditors_turnover: f64,
-    pub payable_days: f64,
-    pub cash_conversion_cycle_days: f64,
-    pub fixed_assets_turnover: f64,
-    pub total_assets_turnover: f64,
+    pub working_capital_turnover: Decimal,
+    pub inventory_turnover: Decimal,
+    pub inventory_days: Decimal,
+    pub debtors_turnover: Decimal,
+    pub receivable_days: Decimal,
+    pub creditors_turnover: Decimal,
+    pub payable_days: Decimal,
+    pub cash_conversion_cycle_days: Decimal,
+    pub fixed_assets_turnover: Decimal,
+    pub total_assets_turnover: Decimal,
 }
 
-fn safe_div(num: f64, den: f64) -> f64 {
-    if den.abs() > 1e-9 {
+fn safe_div(num: Decimal, den: Decimal) -> Decimal {
+    if den.abs() > dec(1e-9) {
         round2(num / den)
     } else {
-        0.0
+        Decimal::ZERO
     }
 }
 
 pub fn compute_ratio_analysis(fin: &FinancialSummary) -> RatioAnalysisSummary {
+    let hundred = Decimal::from(100);
+    let two = Decimal::from(2);
+    let days_year = Decimal::from(365);
     let working_capital = round2(fin.current_assets - fin.current_liabilities);
-    let quick_assets = (fin.current_assets - fin.closing_stock_value).max(0.0);
-    let fixed_assets = round2((fin.total_assets - fin.current_assets).max(0.0));
-    let cogs = round2((fin.opening_stock_value + fin.purchase_total + fin.direct_expense - fin.closing_stock_value).max(0.0));
+    let quick_assets = (fin.current_assets - fin.closing_stock_value).max(Decimal::ZERO);
+    let fixed_assets = round2((fin.total_assets - fin.current_assets).max(Decimal::ZERO));
+    let cogs = round2((fin.opening_stock_value + fin.purchase_total + fin.direct_expense - fin.closing_stock_value).max(Decimal::ZERO));
     let capital_employed = round2(fin.capital_total + fin.total_debt);
-    let avg_stock = if fin.opening_stock_value > 0.0 {
-        (fin.opening_stock_value + fin.closing_stock_value) / 2.0
+    let avg_stock = if fin.opening_stock_value > Decimal::ZERO {
+        (fin.opening_stock_value + fin.closing_stock_value) / two
     } else {
         fin.closing_stock_value
     };
@@ -618,32 +627,32 @@ pub fn compute_ratio_analysis(fin: &FinancialSummary) -> RatioAnalysisSummary {
     let current_ratio = safe_div(fin.current_assets, fin.current_liabilities);
     let quick_ratio = safe_div(quick_assets, fin.current_liabilities);
     let cash_ratio = safe_div(fin.cash_and_bank, fin.current_liabilities);
-    let net_working_capital_pct = safe_div(working_capital * 100.0, fin.total_assets);
+    let net_working_capital_pct = safe_div(working_capital * hundred, fin.total_assets);
 
     let debt_to_equity = safe_div(fin.total_debt, fin.capital_total);
     let debt_to_assets = safe_div(fin.total_debt, fin.total_assets);
-    let proprietary_ratio_pct = safe_div(fin.capital_total * 100.0, fin.total_assets);
+    let proprietary_ratio_pct = safe_div(fin.capital_total * hundred, fin.total_assets);
     let debtors_to_creditors = safe_div(fin.debtors_total, fin.creditors_total);
 
-    let gross_profit_pct = safe_div(fin.gross_profit * 100.0, fin.sales_total);
-    let net_profit_pct = safe_div(fin.net_profit * 100.0, fin.sales_total);
-    let operating_profit_pct = safe_div(operating_profit * 100.0, fin.sales_total);
-    let operating_cost_pct = safe_div(operating_cost * 100.0, fin.sales_total);
-    let roi_pct = safe_div(fin.net_profit * 100.0, fin.capital_total);
-    let roa_pct = safe_div(fin.net_profit * 100.0, fin.total_assets);
-    let roce_pct = safe_div(fin.net_profit * 100.0, capital_employed);
+    let gross_profit_pct = safe_div(fin.gross_profit * hundred, fin.sales_total);
+    let net_profit_pct = safe_div(fin.net_profit * hundred, fin.sales_total);
+    let operating_profit_pct = safe_div(operating_profit * hundred, fin.sales_total);
+    let operating_cost_pct = safe_div(operating_cost * hundred, fin.sales_total);
+    let roi_pct = safe_div(fin.net_profit * hundred, fin.capital_total);
+    let roa_pct = safe_div(fin.net_profit * hundred, fin.total_assets);
+    let roce_pct = safe_div(fin.net_profit * hundred, capital_employed);
 
-    let working_capital_turnover = if working_capital > 0.0 {
+    let working_capital_turnover = if working_capital > Decimal::ZERO {
         safe_div(fin.sales_total, working_capital)
     } else {
-        0.0
+        Decimal::ZERO
     };
     let inventory_turnover = safe_div(cogs, avg_stock);
-    let inventory_days = safe_div(365.0, inventory_turnover);
+    let inventory_days = safe_div(days_year, inventory_turnover);
     let debtors_turnover = safe_div(fin.sales_total, fin.debtors_total);
-    let receivable_days = safe_div(365.0, debtors_turnover);
+    let receivable_days = safe_div(days_year, debtors_turnover);
     let creditors_turnover = safe_div(fin.purchase_total, fin.creditors_total);
-    let payable_days = safe_div(365.0, creditors_turnover);
+    let payable_days = safe_div(days_year, creditors_turnover);
     let cash_conversion_cycle_days = round2(inventory_days + receivable_days - payable_days);
     let fixed_assets_turnover = safe_div(fin.sales_total, fixed_assets);
     let total_assets_turnover = safe_div(fin.sales_total, fin.total_assets);
@@ -681,6 +690,590 @@ pub fn compute_ratio_analysis(fin: &FinancialSummary) -> RatioAnalysisSummary {
     }
 }
 
+/// Create a linked immutable reversal voucher flipping Dr/Cr on all entries.
+pub fn reverse_voucher_in_company(
+    company: &mut Company,
+    voucher_id: &str,
+    reversal_date: &str,
+    reason: &str,
+    is_adviser: bool,
+) -> Result<String, String> {
+    let orig_idx = company
+        .vouchers
+        .iter()
+        .position(|v| v.id == voucher_id)
+        .ok_or_else(|| "Voucher not found".to_string())?;
+    let orig = company.vouchers[orig_idx].clone();
+    if orig.is_cancelled || orig.is_proforma {
+        return Err("Cannot reverse a cancelled or Pro-Forma voucher.".into());
+    }
+    if orig.reversal_voucher_id.is_some() {
+        return Err("This voucher has already been reversed.".into());
+    }
+    let has_tax = orig.total_cgst > Decimal::ZERO
+        || orig.total_sgst > Decimal::ZERO
+        || orig.total_igst > Decimal::ZERO;
+    tcraft_accounting::check_lock_dates(
+        company.lock_date_all.as_deref(),
+        company.lock_date_tax.as_deref(),
+        company.lock_date_adviser.as_deref(),
+        reversal_date,
+        has_tax,
+        is_adviser,
+    )?;
+
+    let rev_id = next_unique_id("v_rev");
+    let rev_num = format!("REV-{}", orig.voucher_number);
+    let flipped_entries = orig
+        .entries
+        .iter()
+        .map(|e| crate::models::VoucherLedgerEntry {
+            ledger_id: e.ledger_id.clone(),
+            drcr: match e.drcr {
+                DrCr::Dr => DrCr::Cr,
+                DrCr::Cr => DrCr::Dr,
+            },
+            amount: e.amount,
+            cost_centre: e.cost_centre.clone(),
+        })
+        .collect();
+
+    let mut rev = orig.clone();
+    rev.id = rev_id.clone();
+    rev.voucher_number = rev_num;
+    rev.date = reversal_date.to_string();
+    rev.entries = flipped_entries;
+    rev.narration = if reason.trim().is_empty() {
+        format!("Reversal of {}", orig.voucher_number)
+    } else {
+        format!("Reversal of {}: {}", orig.voucher_number, reason.trim())
+    };
+    rev.reversed_voucher_id = Some(orig.id.clone());
+    rev.reversal_voucher_id = None;
+    rev.irn.clear();
+    rev.ack_no.clear();
+    rev.ack_date.clear();
+    rev.eway_bill_no.clear();
+
+    company.vouchers[orig_idx].reversal_voucher_id = Some(rev_id.clone());
+    company.vouchers.push(rev);
+    Ok(rev_id)
+}
+
+/// Post all unposted Fixed Asset depreciation lines due on or before `up_to_date`.
+pub fn post_due_depreciation_entries(company: &mut Company, up_to_date: &str) -> usize {
+    let mut posted_count = 0usize;
+    let mut new_vouchers = Vec::new();
+    for asset in &mut company.fixed_assets {
+        if asset.disposed {
+            continue;
+        }
+        for line in &mut asset.depreciation_lines {
+            if !line.posted && line.period_date.as_str() <= up_to_date && line.amount > Decimal::ZERO {
+                let vid = next_unique_id("v_dep");
+                let mut v = Voucher::new_empty(VoucherType::Journal, &line.period_date);
+                v.id = vid.clone();
+                v.voucher_number = format!(
+                    "DEP/{}/{}",
+                    asset.code,
+                    &line.period_date[..7.min(line.period_date.len())]
+                );
+                v.narration = format!("Monthly depreciation for {} ({})", asset.name, asset.code);
+                v.entries = vec![
+                    crate::models::VoucherLedgerEntry {
+                        ledger_id: asset.expense_ledger_id.clone(),
+                        drcr: DrCr::Dr,
+                        amount: line.amount,
+                        cost_centre: String::new(),
+                    },
+                    crate::models::VoucherLedgerEntry {
+                        ledger_id: asset.depreciation_ledger_id.clone(),
+                        drcr: DrCr::Cr,
+                        amount: line.amount,
+                        cost_centre: String::new(),
+                    },
+                ];
+                v.grand_total = line.amount;
+                line.posted = true;
+                line.voucher_id = Some(vid);
+                new_vouchers.push(v);
+                posted_count += 1;
+            }
+        }
+    }
+    company.vouchers.extend(new_vouchers);
+    posted_count
+}
+
+/// Post all unposted Deferred Revenue/Expense recognition lines due on or before `up_to_date`.
+pub fn post_due_deferred_entries(company: &mut Company, up_to_date: &str) -> usize {
+    let mut posted_count = 0usize;
+    let mut new_vouchers = Vec::new();
+    for sched in &mut company.deferred_schedules {
+        for line in &mut sched.lines {
+            if !line.posted && line.period_date.as_str() <= up_to_date && line.amount > Decimal::ZERO {
+                let vid = next_unique_id("v_def");
+                let mut v = Voucher::new_empty(VoucherType::Journal, &line.period_date);
+                v.id = vid.clone();
+                v.voucher_number = format!(
+                    "DEF/{}",
+                    &line.period_date[..7.min(line.period_date.len())]
+                );
+                v.narration = format!("Deferred recognition: {}", sched.name);
+                let (dr_l, cr_l) = match sched.kind {
+                    tcraft_accounting::DeferredKind::Revenue => (
+                        sched.deferred_ledger_id.clone(),
+                        sched.recognition_ledger_id.clone(),
+                    ),
+                    tcraft_accounting::DeferredKind::Expense => (
+                        sched.recognition_ledger_id.clone(),
+                        sched.deferred_ledger_id.clone(),
+                    ),
+                };
+                v.entries = vec![
+                    crate::models::VoucherLedgerEntry {
+                        ledger_id: dr_l,
+                        drcr: DrCr::Dr,
+                        amount: line.amount,
+                        cost_centre: String::new(),
+                    },
+                    crate::models::VoucherLedgerEntry {
+                        ledger_id: cr_l,
+                        drcr: DrCr::Cr,
+                        amount: line.amount,
+                        cost_centre: String::new(),
+                    },
+                ];
+                v.grand_total = line.amount;
+                line.posted = true;
+                line.voucher_id = Some(vid);
+                new_vouchers.push(v);
+                posted_count += 1;
+            }
+        }
+    }
+    company.vouchers.extend(new_vouchers);
+    posted_count
+}
+
+/// Post all unposted Loan EMI installments due on or before `up_to_date`.
+pub fn post_due_loan_entries(company: &mut Company, up_to_date: &str) -> usize {
+    let mut posted_count = 0usize;
+    let mut new_vouchers = Vec::new();
+    for loan in &mut company.loan_records {
+        for line in &mut loan.schedule {
+            if !line.posted && line.due_date.as_str() <= up_to_date && line.emi > Decimal::ZERO {
+                let vid = next_unique_id("v_emi");
+                let mut v = Voucher::new_empty(VoucherType::Payment, &line.due_date);
+                v.id = vid.clone();
+                v.voucher_number = format!("EMI/{}/{}", loan.name, line.installment_no);
+                v.narration = format!("Loan EMI #{} to {}", line.installment_no, loan.lender);
+                v.entries = vec![
+                    crate::models::VoucherLedgerEntry {
+                        ledger_id: loan.loan_ledger_id.clone(),
+                        drcr: DrCr::Dr,
+                        amount: line.principal,
+                        cost_centre: String::new(),
+                    },
+                    crate::models::VoucherLedgerEntry {
+                        ledger_id: loan.interest_ledger_id.clone(),
+                        drcr: DrCr::Dr,
+                        amount: line.interest,
+                        cost_centre: String::new(),
+                    },
+                    crate::models::VoucherLedgerEntry {
+                        ledger_id: loan.bank_ledger_id.clone(),
+                        drcr: DrCr::Cr,
+                        amount: line.emi,
+                        cost_centre: String::new(),
+                    },
+                ];
+                v.grand_total = line.emi;
+                line.posted = true;
+                line.voucher_id = Some(vid);
+                new_vouchers.push(v);
+                posted_count += 1;
+            }
+        }
+    }
+    company.vouchers.extend(new_vouchers);
+    posted_count
+}
+
+/// Compute Ind AS 7 Cash Flow Statement (Direct & Indirect methods) over [from_date, to_date].
+pub fn compute_cash_flow_statement(
+    company: &Company,
+    from_date: &str,
+    to_date: &str,
+    method: tcraft_accounting::CashFlowMethod,
+) -> tcraft_accounting::CashFlowStatement {
+    use std::collections::HashMap;
+    use tcraft_accounting::{CashFlowLine, CashFlowMethod, CashFlowStatement};
+
+    let ledger_map: HashMap<&str, &crate::models::Ledger> =
+        company.ledgers.iter().map(|l| (l.id.as_str(), l)).collect();
+
+    let is_cash_group = |g: &str| g == "Cash-in-Hand" || g == "Bank Accounts";
+
+    let mut opening_cash = Decimal::ZERO;
+    for l in &company.ledgers {
+        if is_cash_group(&l.group) {
+            opening_cash += match l.opening_drcr {
+                DrCr::Dr => l.opening_balance,
+                DrCr::Cr => -l.opening_balance,
+            };
+        }
+    }
+
+    let mut op_lines: Vec<CashFlowLine> = Vec::new();
+    let mut inv_lines: Vec<CashFlowLine> = Vec::new();
+    let mut fin_lines: Vec<CashFlowLine> = Vec::new();
+
+    let mut receipts_from_customers = Decimal::ZERO;
+    let mut receipts_vouchers = Vec::new();
+    let mut payments_to_suppliers = Decimal::ZERO;
+    let mut payments_vouchers = Vec::new();
+    let mut operating_expenses_paid = Decimal::ZERO;
+    let mut opex_vouchers = Vec::new();
+    let mut investing_net = Decimal::ZERO;
+    let mut inv_vouchers = Vec::new();
+    let mut financing_net = Decimal::ZERO;
+    let mut fin_vouchers = Vec::new();
+
+    for v in &company.vouchers {
+        if v.is_optional || v.is_cancelled || v.is_proforma || v.is_post_dated {
+            continue;
+        }
+        let mut cash_delta = Decimal::ZERO;
+        let mut counter_groups: Vec<&str> = Vec::new();
+        for e in &v.entries {
+            if let Some(l) = ledger_map.get(e.ledger_id.as_str()) {
+                if is_cash_group(&l.group) {
+                    cash_delta += match e.drcr {
+                        DrCr::Dr => e.amount,
+                        DrCr::Cr => -e.amount,
+                    };
+                } else {
+                    counter_groups.push(l.group.as_str());
+                }
+            }
+        }
+        if v.date.as_str() < from_date {
+            opening_cash += cash_delta;
+            continue;
+        }
+        if v.date.as_str() > to_date || cash_delta == Decimal::ZERO {
+            continue;
+        }
+
+        if counter_groups
+            .iter()
+            .any(|g| *g == "Fixed Assets" || *g == "Investments")
+        {
+            investing_net += cash_delta;
+            inv_vouchers.push(v.id.clone());
+        } else if counter_groups.iter().any(|g| {
+            *g == "Capital Account"
+                || *g == "Loans (Liability)"
+                || *g == "Secured Loans"
+                || *g == "Unsecured Loans"
+        }) {
+            financing_net += cash_delta;
+            fin_vouchers.push(v.id.clone());
+        } else if cash_delta > Decimal::ZERO {
+            receipts_from_customers += cash_delta;
+            receipts_vouchers.push(v.id.clone());
+        } else if counter_groups
+            .iter()
+            .any(|g| *g == "Sundry Creditors" || *g == "Purchase Accounts")
+        {
+            payments_to_suppliers += cash_delta;
+            payments_vouchers.push(v.id.clone());
+        } else {
+            operating_expenses_paid += cash_delta;
+            opex_vouchers.push(v.id.clone());
+        }
+    }
+
+    match method {
+        CashFlowMethod::Direct => {
+            op_lines.push(CashFlowLine {
+                label: "Cash receipts from customers & sales".into(),
+                amount: round2(receipts_from_customers),
+                voucher_ids: receipts_vouchers,
+            });
+            op_lines.push(CashFlowLine {
+                label: "Cash paid to suppliers & purchases".into(),
+                amount: round2(payments_to_suppliers),
+                voucher_ids: payments_vouchers,
+            });
+            op_lines.push(CashFlowLine {
+                label: "Cash paid for operating expenses & taxes".into(),
+                amount: round2(operating_expenses_paid),
+                voucher_ids: opex_vouchers,
+            });
+        }
+        CashFlowMethod::Indirect => {
+            let fin = compute_financials(company, false);
+            let mut dep_total = Decimal::ZERO;
+            let mut dep_vouchers = Vec::new();
+            for asset in &company.fixed_assets {
+                for l in &asset.depreciation_lines {
+                    if l.posted
+                        && l.period_date.as_str() >= from_date
+                        && l.period_date.as_str() <= to_date
+                    {
+                        dep_total += l.amount;
+                        if let Some(vid) = &l.voucher_id {
+                            dep_vouchers.push(vid.clone());
+                        }
+                    }
+                }
+            }
+            let op_cash_total = round2(
+                receipts_from_customers + payments_to_suppliers + operating_expenses_paid,
+            );
+            let wc_adj = round2(op_cash_total - fin.net_profit - dep_total);
+            op_lines.push(CashFlowLine {
+                label: "Net Profit before tax (from P&L)".into(),
+                amount: round2(fin.net_profit),
+                voucher_ids: vec![],
+            });
+            op_lines.push(CashFlowLine {
+                label: "Add: Non-cash Depreciation & Amortization".into(),
+                amount: round2(dep_total),
+                voucher_ids: dep_vouchers,
+            });
+            op_lines.push(CashFlowLine {
+                label: "Working capital & operating cash adjustments".into(),
+                amount: wc_adj,
+                voucher_ids: [receipts_vouchers, payments_vouchers, opex_vouchers].concat(),
+            });
+        }
+    }
+
+    inv_lines.push(CashFlowLine {
+        label: "Purchase / Sale of Fixed Assets & Investments".into(),
+        amount: round2(investing_net),
+        voucher_ids: inv_vouchers,
+    });
+    fin_lines.push(CashFlowLine {
+        label: "Capital, Borrowings & Loan Repayments".into(),
+        amount: round2(financing_net),
+        voucher_ids: fin_vouchers,
+    });
+
+    let operating_total = round2(op_lines.iter().map(|l| l.amount).sum());
+    let investing_total = round2(inv_lines.iter().map(|l| l.amount).sum());
+    let financing_total = round2(fin_lines.iter().map(|l| l.amount).sum());
+    let net_change = round2(operating_total + investing_total + financing_total);
+    let opening_cash = round2(opening_cash);
+    let closing_cash = round2(opening_cash + net_change);
+
+    CashFlowStatement {
+        from_date: from_date.to_string(),
+        to_date: to_date.to_string(),
+        method,
+        operating_lines: op_lines,
+        operating_total,
+        investing_lines: inv_lines,
+        investing_total,
+        financing_lines: fin_lines,
+        financing_total,
+        net_change,
+        opening_cash,
+        closing_cash,
+    }
+}
+
+/// Resolves an existing ledger in `company.ledgers` by ID, exact name, or group,
+/// or creates a new ledger with `preferred_name` & `group` so all ERP postings
+/// are immediately accounted for in Balance Sheet, P&L, Trial Balance & Ledger Statements.
+pub fn ensure_ledger_id(
+    company: &mut Company,
+    preferred_name: &str,
+    group: &str,
+    opening_drcr: DrCr,
+) -> String {
+    if let Some(l) = company.ledgers.iter().find(|l| {
+        l.id == preferred_name
+            || l.name.eq_ignore_ascii_case(preferred_name)
+            || l.group.eq_ignore_ascii_case(group)
+    }) {
+        return l.id.clone();
+    }
+    let id = next_unique_id("led");
+    company.ledgers.push(Ledger {
+        id: id.clone(),
+        name: preferred_name.to_string(),
+        group: group.to_string(),
+        opening_balance: Decimal::ZERO,
+        opening_drcr,
+        gstin: String::new(),
+        state: company.state.clone(),
+        state_code: company.state_code.clone(),
+        pan: String::new(),
+        address: String::new(),
+        phone: String::new(),
+        email: String::new(),
+        credit_limit: Decimal::ZERO,
+        gst_rate: Decimal::ZERO,
+        is_bank_ledger: false,
+        maintain_bill_by_bill: matches!(group, "Sundry Debtors" | "Sundry Creditors"),
+        default_credit_days: 0,
+    });
+    id
+}
+
+/// Validates a stock picking inside `Company`, updates double-entry quants, creates backorder
+/// if requested, updates `stock_valuation_layers`, and posts perpetual GL journal entries.
+pub fn validate_picking_in_company(
+    company: &mut Company,
+    picking_idx: usize,
+    create_backorder: bool,
+    today: &str,
+) -> Result<tcraft_inventory::ValidatePickingResult, String> {
+    if picking_idx >= company.stock_pickings.len() {
+        return Err("Invalid picking index".to_string());
+    }
+    let next_bo_id = next_unique_id("pk");
+    let next_bo_name = format!("WH/BO/{:04}", company.stock_pickings.len() + 1);
+    let mut picking = company.stock_pickings[picking_idx].clone();
+
+    let res = tcraft_inventory::validate_picking(
+        &mut picking,
+        &mut company.stock_quants,
+        &company.stock_lots,
+        create_backorder,
+        today,
+        &next_bo_id,
+        &next_bo_name,
+    )?;
+
+    let mut gl_hooks = Vec::new();
+    for mv in &picking.moves {
+        if mv.done_qty > Decimal::ZERO {
+            let lot_id = mv.move_lines.first().and_then(|l| l.lot_id.as_deref());
+            let (_val, hook_opt) = tcraft_inventory::compute_valuation_and_gl_hook(
+                company.default_costing_method,
+                &mv.product_id,
+                lot_id,
+                mv.done_qty,
+                mv.unit_cost,
+                picking.picking_type,
+                &mut company.stock_valuation_layers,
+                today,
+                &picking.id,
+            );
+            if let Some(h) = hook_opt {
+                gl_hooks.push(h);
+            }
+        }
+    }
+
+    company.stock_pickings[picking_idx] = picking;
+    if let Some(bo) = res.backorder_picking.clone() {
+        company.stock_pickings.push(bo);
+    }
+
+    if !gl_hooks.is_empty() {
+        let mut entries = Vec::new();
+        let mut total_gl = Decimal::ZERO;
+        for h in &gl_hooks {
+            if h.amount > Decimal::ZERO {
+                let dr_id = ensure_ledger_id(company, &h.debit_account, "Stock-in-Hand", DrCr::Dr);
+                let cr_id = ensure_ledger_id(company, &h.credit_account, "Current Liabilities", DrCr::Cr);
+                entries.push(crate::models::VoucherLedgerEntry {
+                    ledger_id: dr_id,
+                    drcr: DrCr::Dr,
+                    amount: h.amount,
+                    cost_centre: String::new(),
+                });
+                entries.push(crate::models::VoucherLedgerEntry {
+                    ledger_id: cr_id,
+                    drcr: DrCr::Cr,
+                    amount: h.amount,
+                    cost_centre: String::new(),
+                });
+                total_gl += h.amount;
+            }
+        }
+        if !entries.is_empty() {
+            let mut v = Voucher::new_empty(VoucherType::Journal, today);
+            v.id = next_unique_id("vch");
+            v.voucher_number = format!("INV-GL/{:04}", company.vouchers.len() + 1);
+            v.narration = format!(
+                "Perpetual Inventory Valuation for {}",
+                company.stock_pickings[picking_idx].name
+            );
+            v.entries = entries;
+            v.grand_total = total_gl;
+            company.vouchers.push(v);
+        }
+    }
+
+    Ok(res)
+}
+
+/// Computes and posts a `LandedCost` into valuation layers and GL (`Dr Inventory / Cr Landed Cost Clearing`).
+pub fn post_landed_cost_in_company(
+    company: &mut Company,
+    landed_cost_idx: usize,
+) -> Result<Vec<tcraft_inventory::LandedCostAllocation>, String> {
+    if landed_cost_idx >= company.landed_costs.len() {
+        return Err("Invalid landed cost index".to_string());
+    }
+    let lc_snapshot = company.landed_costs[landed_cost_idx].clone();
+    let allocs = tcraft_inventory::compute_landed_cost_allocations(&lc_snapshot, &company.stock_pickings);
+    if allocs.is_empty() {
+        return Err("No matching stock moves found in selected pickings".to_string());
+    }
+    let total_added: Decimal = allocs.iter().map(|a| a.added_landed_cost).sum();
+    for a in &allocs {
+        if a.added_landed_cost > Decimal::ZERO {
+            company.stock_valuation_layers.push(tcraft_inventory::StockValuationLayer {
+                id: next_unique_id("svl"),
+                product_id: a.product_id.clone(),
+                lot_id: None,
+                picking_id: a.picking_id.clone(),
+                date: lc_snapshot.date.clone(),
+                quantity: Decimal::ZERO,
+                remaining_qty: Decimal::ZERO,
+                unit_cost: a.new_unit_cost,
+                value: a.added_landed_cost,
+                description: format!("Landed Cost {} ({})", lc_snapshot.name, a.product_name),
+            });
+        }
+    }
+    if total_added > Decimal::ZERO {
+        let inv_id = ensure_ledger_id(company, "Inventory", "Stock-in-Hand", DrCr::Dr);
+        let lc_id = ensure_ledger_id(company, "Landed Cost Clearing", "Direct Expenses", DrCr::Cr);
+        let mut v = Voucher::new_empty(VoucherType::Journal, &lc_snapshot.date);
+        v.id = next_unique_id("vch");
+        v.voucher_number = format!("LC-GL/{:04}", company.vouchers.len() + 1);
+        v.narration = format!("Landed Cost Adjustment: {}", lc_snapshot.name);
+        v.entries = vec![
+            crate::models::VoucherLedgerEntry {
+                ledger_id: inv_id,
+                drcr: DrCr::Dr,
+                amount: total_added,
+                cost_centre: String::new(),
+            },
+            crate::models::VoucherLedgerEntry {
+                ledger_id: lc_id,
+                drcr: DrCr::Cr,
+                amount: total_added,
+                cost_centre: String::new(),
+            },
+        ];
+        v.grand_total = total_added;
+        company.vouchers.push(v);
+    }
+    company.landed_costs[landed_cost_idx].allocations = allocs.clone();
+    company.landed_costs[landed_cost_idx].state = "Posted".to_string();
+    Ok(allocs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,13 +1285,62 @@ mod tests {
         let fin = compute_financials(&ws.companies[0], false);
         let r = compute_ratio_analysis(&fin);
 
-        assert!((r.working_capital - round2(fin.current_assets - fin.current_liabilities)).abs() < 0.02);
+        assert!((r.working_capital - round2(fin.current_assets - fin.current_liabilities)).abs() < dec(0.02));
         assert!(r.current_ratio >= r.quick_ratio);
-        assert!(r.quick_ratio >= r.cash_ratio || fin.current_liabilities == 0.0);
-        if fin.sales_total > 0.0 {
-            assert!((r.gross_profit_pct - round2((fin.gross_profit / fin.sales_total) * 100.0)).abs() < 0.02);
-            assert!((r.net_profit_pct - round2((fin.net_profit / fin.sales_total) * 100.0)).abs() < 0.02);
+        assert!(r.quick_ratio >= r.cash_ratio || fin.current_liabilities == Decimal::ZERO);
+        if fin.sales_total > Decimal::ZERO {
+            assert!((r.gross_profit_pct - round2((fin.gross_profit / fin.sales_total) * Decimal::from(100))).abs() < dec(0.02));
+            assert!((r.net_profit_pct - round2((fin.net_profit / fin.sales_total) * Decimal::from(100))).abs() < dec(0.02));
         }
-        assert!((r.cash_conversion_cycle_days - round2(r.inventory_days + r.receivable_days - r.payable_days)).abs() < 0.02);
+        assert!((r.cash_conversion_cycle_days - round2(r.inventory_days + r.receivable_days - r.payable_days)).abs() < dec(0.02));
+    }
+
+    #[test]
+    fn test_cross_module_erp_flows_end_to_end() {
+        let mut ws = create_default_workspace();
+        let comp = &mut ws.companies[0];
+
+        // 1. Order-to-Cash: CRM forecast -> Sales Order loyalty -> Inventory picking validation + GL
+        assert!(tcraft_crm::weighted_revenue_forecast(&comp.crm_leads) > Decimal::ZERO);
+        let disc = tcraft_sales::apply_loyalty_code(&mut comp.sales_orders[0], &comp.loyalty_programs, "TCRAFT10").unwrap();
+        assert!(disc > Decimal::ZERO);
+        let pk_res = validate_picking_in_company(comp, 0, false, "2026-12-12").unwrap();
+        assert!(pk_res.quants_updated > 0);
+
+        // 2. Procure-to-Pay: 3-way match detects mismatch and blocks payment until overridden
+        assert!(tcraft_purchase::can_approve_vendor_bill_payment(&comp.purchase_orders[0]).is_err());
+
+        // 3. Plan-to-Produce: Multi-level BoM explosion + MO production
+        let exp = tcraft_mrp::explode_bom_multilevel("bom_seed_1", Decimal::from(5), &comp.boms, 3);
+        assert!(!exp.is_empty());
+        let _ = tcraft_mrp::produce_mo(&mut comp.manufacturing_orders[0], Decimal::from(5), false, "", "");
+        assert!(comp.manufacturing_orders[0].wip_value > Decimal::ZERO);
+
+        // 4. Hire-to-Retire & Services: Kiosk punch -> Payslip -> Project Profitability
+        let msg = tcraft_hr::kiosk_punch_in_out(&mut comp.attendance_punches, &comp.hr_employees[0], "2026-12-12", "09:00", tcraft_hr::PunchMode::Badge);
+        assert!(msg.contains("Welcome"));
+        let slip = tcraft_hr::compute_payslip(&comp.hr_employees[0], "2026-12", Decimal::from(30), Decimal::from(30), &comp.salary_rules);
+        assert!(slip.net_pay > Decimal::ZERO);
+        let prof = tcraft_projects::compute_project_profitability(&comp.projects[0], &comp.timesheet_entries, Decimal::ZERO);
+        assert!(prof.net_profit > Decimal::ZERO);
+
+        // 5. Marketing Loop: Segment filter -> Unsubscribe suppression
+        let matched_before = tcraft_marketing::filter_matching_contacts(&comp.mailing_contacts, &comp.mailing_lists[0]).len();
+        assert_eq!(matched_before, 2);
+        tcraft_marketing::handle_unsubscribe_or_bounce(&mut comp.mailing_contacts, "ops@deccan.example.in", false);
+        let matched_after = tcraft_marketing::filter_matching_contacts(&comp.mailing_contacts, &comp.mailing_lists[0]).len();
+        assert_eq!(matched_after, 1);
+
+        // 6. SmartFind indexes new entities across all modules
+        let idx = crate::smart_find::SmartFindIndex::build(comp);
+        assert!(!idx.search("Annual Steel", 5).is_empty());
+        assert!(!idx.search("WH/MO/0001", 5).is_empty());
+        assert!(!idx.search("PO/26-27/001", 5).is_empty());
+
+        // 7. Financial integration: ERP vouchers posted into real ledgers balance in Trial Balance
+        let fin = compute_financials(comp, false);
+        let dr_sum: Decimal = fin.trial_balance.iter().map(|r| r.closing_dr).sum();
+        let cr_sum: Decimal = fin.trial_balance.iter().map(|r| r.closing_cr).sum();
+        assert_eq!(dr_sum, cr_sum);
     }
 }

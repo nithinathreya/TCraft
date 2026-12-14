@@ -1,10 +1,23 @@
+mod core_screens;
+mod accounting_screens;
+mod inventory_screens;
+mod sales_crm_screens;
+mod mrp_screens;
+mod purchase_screens;
+mod hr_screens;
+mod projects_screens;
+mod marketing_screens;
+mod tcinventory_screens;
+mod tcproject_screens;
+
 use crate::accounting::{compute_financials, compute_ledger_statement, compute_ratio_analysis, ledger_closing_balance};
 use crate::api_server::{compute_webhook_signature, spawn_api_server_thread, ApiServerHandle};
 use crate::audit::{
     export_audit_working_papers_pdf, run_indian_audit, AuditCheckStatus, AuditPeriodKind,
 };
 use crate::auth::{
-    add_user_by_admin, authenticate, create_auth_user, default_developer_admin, AuthUser, SetupMode,
+    add_user_by_admin, authenticate, create_auth_user, default_developer_admin, verify_totp_code,
+    AuthUser, SetupMode,
 };
 use crate::backup_scheduler::{create_encrypted_backup, restore_encrypted_backup};
 use crate::bill_allocation::{
@@ -13,7 +26,8 @@ use crate::bill_allocation::{
 use crate::brs::{
     auto_reconcile_statement, build_cheque_register, compute_brs_summary,
     create_spot_voucher_from_statement, export_brs_pdf, next_available_cheque_number,
-    parse_bank_statement_csv, validate_cheque_number, BankStatementRow, ChequeLeafStatus,
+    import_bank_statement_auto, parse_bank_statement_csv, validate_cheque_number, BankStatementRow,
+    ChequeLeafStatus,
     ChequeValidationResult,
 };
 use crate::calculator::format_calc_result;
@@ -32,7 +46,7 @@ use crate::excel_export::{export_audit_to_excel, export_invoices_to_excel};
 use crate::font_engine::{apply_font_to_egui, FontFamilyChoice};
 use crate::gst::{
     amount_in_indian_words, build_hsn_summary, compute_gstr1, compute_gstr3b, compute_line_gst,
-    generate_mock_irn, is_inter_state, round2, split_inclusive_gst, state_name_from_code,
+    is_inter_state, round2, split_inclusive_gst, state_name_from_code,
     validate_gstin, INDIAN_STATES,
 };
 use crate::gst_ims::{enqueue_ims_job, list_ims_jobs, spawn_ims_sync_thread, validate_portal_url};
@@ -109,6 +123,57 @@ pub enum Screen {
     LogisticsErp,
     PosBilling,
     RemoteAccess,
+    Partners,
+    ProductCatalog,
+    SequencesAndCron,
+    ErpSettings,
+    ActivityInbox,
+    FixedAssets,
+    DeferredEntries,
+    CashFlowStatement,
+    AnalyticPlans,
+    Gstr2bReconcile,
+    BillOfEntry,
+    WarehouseLocations,
+    TransferPickings,
+    ReorderingRules,
+    LandedCosts,
+    TraceabilityReport,
+    TcInventoryParts,
+    TcInventoryStock,
+    TcInventoryBuilds,
+    TcInventoryOrders,
+    CrmPipeline,
+    SalesQuotations,
+    PricelistsAndLoyalty,
+    PosRestaurant,
+    BillsOfMaterial,
+    ManufacturingOrders,
+    WorkCenters,
+    MaintenanceBoard,
+    RepairOrders,
+    PurchaseRfqs,
+    PurchaseAgreements,
+    ThreeWayMatch,
+    OrgChart,
+    RecruitmentBoard,
+    TimeOffCalendar,
+    AttendanceKiosk,
+    ExpenseClaims,
+    FleetContracts,
+    ProjectKanban,
+    TimesheetGrid,
+    TeamCalendar,
+    HelpdeskTickets,
+    FieldServiceBoard,
+    TcProjectPortfolio,
+    TcProjectGantt,
+    TcProjectBoard,
+    TcProjectTimeCost,
+    MailingLists,
+    EmailCampaigns,
+    SmsCampaigns,
+    MarketingAnalytics,
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +187,89 @@ pub struct OpenTaskTab {
 }
 
 impl Screen {
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Gateway,
+            Self::VoucherEntry,
+            Self::DayBook,
+            Self::Masters,
+            Self::BalanceSheet,
+            Self::ProfitAndLoss,
+            Self::TrialBalance,
+            Self::StockSummary,
+            Self::RatioAnalysis,
+            Self::GstReturns,
+            Self::Banking,
+            Self::CompanySettings,
+            Self::InvoicePreview,
+            Self::GroupCompany,
+            Self::EditLog,
+            Self::PdfImport,
+            Self::Payroll,
+            Self::McpSetup,
+            Self::AuditPrep,
+            Self::BillOutstanding,
+            Self::LedgerStatement,
+            Self::AnalyticsCharts,
+            Self::HelpGuide,
+            Self::ErpCompliance,
+            Self::LogisticsErp,
+            Self::PosBilling,
+            Self::RemoteAccess,
+            Self::Partners,
+            Self::ProductCatalog,
+            Self::SequencesAndCron,
+            Self::ErpSettings,
+            Self::ActivityInbox,
+            Self::FixedAssets,
+            Self::DeferredEntries,
+            Self::CashFlowStatement,
+            Self::AnalyticPlans,
+            Self::Gstr2bReconcile,
+            Self::BillOfEntry,
+            Self::WarehouseLocations,
+            Self::TransferPickings,
+            Self::ReorderingRules,
+            Self::LandedCosts,
+            Self::TraceabilityReport,
+            Self::TcInventoryParts,
+            Self::TcInventoryStock,
+            Self::TcInventoryBuilds,
+            Self::TcInventoryOrders,
+            Self::CrmPipeline,
+            Self::SalesQuotations,
+            Self::PricelistsAndLoyalty,
+            Self::PosRestaurant,
+            Self::BillsOfMaterial,
+            Self::ManufacturingOrders,
+            Self::WorkCenters,
+            Self::MaintenanceBoard,
+            Self::RepairOrders,
+            Self::PurchaseRfqs,
+            Self::PurchaseAgreements,
+            Self::ThreeWayMatch,
+            Self::OrgChart,
+            Self::RecruitmentBoard,
+            Self::TimeOffCalendar,
+            Self::AttendanceKiosk,
+            Self::ExpenseClaims,
+            Self::FleetContracts,
+            Self::ProjectKanban,
+            Self::TimesheetGrid,
+            Self::TeamCalendar,
+            Self::HelpdeskTickets,
+            Self::FieldServiceBoard,
+            Self::TcProjectPortfolio,
+            Self::TcProjectGantt,
+            Self::TcProjectBoard,
+            Self::TcProjectTimeCost,
+            Self::MailingLists,
+            Self::EmailCampaigns,
+            Self::SmsCampaigns,
+            Self::MarketingAnalytics,
+        ]
+    }
+
     pub fn short_title(&self) -> &'static str {
         match self {
             Self::Gateway => "Gateway",
@@ -151,6 +299,57 @@ impl Screen {
             Self::LogisticsErp => "Logistics ERP",
             Self::PosBilling => "POS Billing",
             Self::RemoteAccess => "Remote & LAN",
+            Self::Partners => "Partners",
+            Self::ProductCatalog => "Products",
+            Self::SequencesAndCron => "Seq & Cron",
+            Self::ErpSettings => "ERP Settings",
+            Self::ActivityInbox => "Activities",
+            Self::FixedAssets => "Fixed Assets",
+            Self::DeferredEntries => "Deferred",
+            Self::CashFlowStatement => "Cash Flow",
+            Self::AnalyticPlans => "Analytics",
+            Self::Gstr2bReconcile => "GSTR-2B",
+            Self::BillOfEntry => "Bill of Entry",
+            Self::WarehouseLocations => "WH Locations",
+            Self::TransferPickings => "Pickings",
+            Self::ReorderingRules => "Reordering",
+            Self::LandedCosts => "Landed Costs",
+            Self::TraceabilityReport => "Traceability",
+            Self::TcInventoryParts => "Parts & BOMs",
+            Self::TcInventoryStock => "Bin Stock & S/N",
+            Self::TcInventoryBuilds => "Build Orders",
+            Self::TcInventoryOrders => "PO/SO/RMA",
+            Self::CrmPipeline => "CRM Pipeline",
+            Self::SalesQuotations => "Quotations",
+            Self::PricelistsAndLoyalty => "Pricelists",
+            Self::PosRestaurant => "POS Restaurant",
+            Self::BillsOfMaterial => "BoMs",
+            Self::ManufacturingOrders => "Mfg Orders",
+            Self::WorkCenters => "Work Centers",
+            Self::MaintenanceBoard => "Maintenance",
+            Self::RepairOrders => "Repairs",
+            Self::PurchaseRfqs => "Purchase RFQs",
+            Self::PurchaseAgreements => "Agreements",
+            Self::ThreeWayMatch => "3-Way Match",
+            Self::OrgChart => "Org Chart",
+            Self::RecruitmentBoard => "Recruitment",
+            Self::TimeOffCalendar => "Time Off",
+            Self::AttendanceKiosk => "Kiosk",
+            Self::ExpenseClaims => "Expenses",
+            Self::FleetContracts => "Fleet",
+            Self::ProjectKanban => "Projects",
+            Self::TimesheetGrid => "Timesheets",
+            Self::TeamCalendar => "Calendar",
+            Self::HelpdeskTickets => "Helpdesk",
+            Self::FieldServiceBoard => "Field Service",
+            Self::TcProjectPortfolio => "Portfolio & Tasks",
+            Self::TcProjectGantt => "Gantt & CPM",
+            Self::TcProjectBoard => "Board & Sprints",
+            Self::TcProjectTimeCost => "Time & Cost",
+            Self::MailingLists => "Mailing Lists",
+            Self::EmailCampaigns => "Email Campaigns",
+            Self::SmsCampaigns => "SMS Campaigns",
+            Self::MarketingAnalytics => "Mkt Analytics",
         }
     }
 
@@ -166,6 +365,57 @@ impl Screen {
             "LedgerStatement" => Self::LedgerStatement,
             "RatioAnalysis" => Self::RatioAnalysis,
             "AnalyticsCharts" => Self::AnalyticsCharts,
+            "Partners" => Self::Partners,
+            "ProductCatalog" => Self::ProductCatalog,
+            "SequencesAndCron" => Self::SequencesAndCron,
+            "ErpSettings" => Self::ErpSettings,
+            "ActivityInbox" => Self::ActivityInbox,
+            "FixedAssets" => Self::FixedAssets,
+            "DeferredEntries" => Self::DeferredEntries,
+            "CashFlowStatement" => Self::CashFlowStatement,
+            "AnalyticPlans" => Self::AnalyticPlans,
+            "Gstr2bReconcile" => Self::Gstr2bReconcile,
+            "BillOfEntry" => Self::BillOfEntry,
+            "WarehouseLocations" => Self::WarehouseLocations,
+            "TransferPickings" => Self::TransferPickings,
+            "ReorderingRules" => Self::ReorderingRules,
+            "LandedCosts" => Self::LandedCosts,
+            "TraceabilityReport" => Self::TraceabilityReport,
+            "TcInventoryParts" => Self::TcInventoryParts,
+            "TcInventoryStock" => Self::TcInventoryStock,
+            "TcInventoryBuilds" => Self::TcInventoryBuilds,
+            "TcInventoryOrders" => Self::TcInventoryOrders,
+            "CrmPipeline" => Self::CrmPipeline,
+            "SalesQuotations" => Self::SalesQuotations,
+            "PricelistsAndLoyalty" => Self::PricelistsAndLoyalty,
+            "PosRestaurant" => Self::PosRestaurant,
+            "BillsOfMaterial" => Self::BillsOfMaterial,
+            "ManufacturingOrders" => Self::ManufacturingOrders,
+            "WorkCenters" => Self::WorkCenters,
+            "MaintenanceBoard" => Self::MaintenanceBoard,
+            "RepairOrders" => Self::RepairOrders,
+            "PurchaseRfqs" => Self::PurchaseRfqs,
+            "PurchaseAgreements" => Self::PurchaseAgreements,
+            "ThreeWayMatch" => Self::ThreeWayMatch,
+            "OrgChart" => Self::OrgChart,
+            "RecruitmentBoard" => Self::RecruitmentBoard,
+            "TimeOffCalendar" => Self::TimeOffCalendar,
+            "AttendanceKiosk" => Self::AttendanceKiosk,
+            "ExpenseClaims" => Self::ExpenseClaims,
+            "FleetContracts" => Self::FleetContracts,
+            "ProjectKanban" => Self::ProjectKanban,
+            "TimesheetGrid" => Self::TimesheetGrid,
+            "TeamCalendar" => Self::TeamCalendar,
+            "HelpdeskTickets" => Self::HelpdeskTickets,
+            "FieldServiceBoard" => Self::FieldServiceBoard,
+            "TcProjectPortfolio" => Self::TcProjectPortfolio,
+            "TcProjectGantt" => Self::TcProjectGantt,
+            "TcProjectBoard" => Self::TcProjectBoard,
+            "TcProjectTimeCost" => Self::TcProjectTimeCost,
+            "MailingLists" => Self::MailingLists,
+            "EmailCampaigns" => Self::EmailCampaigns,
+            "SmsCampaigns" => Self::SmsCampaigns,
+            "MarketingAnalytics" => Self::MarketingAnalytics,
             _ => return None,
         })
     }
@@ -182,6 +432,57 @@ impl Screen {
             Self::LedgerStatement => "LedgerStatement",
             Self::RatioAnalysis => "RatioAnalysis",
             Self::AnalyticsCharts => "AnalyticsCharts",
+            Self::Partners => "Partners",
+            Self::ProductCatalog => "ProductCatalog",
+            Self::SequencesAndCron => "SequencesAndCron",
+            Self::ErpSettings => "ErpSettings",
+            Self::ActivityInbox => "ActivityInbox",
+            Self::FixedAssets => "FixedAssets",
+            Self::DeferredEntries => "DeferredEntries",
+            Self::CashFlowStatement => "CashFlowStatement",
+            Self::AnalyticPlans => "AnalyticPlans",
+            Self::Gstr2bReconcile => "Gstr2bReconcile",
+            Self::BillOfEntry => "BillOfEntry",
+            Self::WarehouseLocations => "WarehouseLocations",
+            Self::TransferPickings => "TransferPickings",
+            Self::ReorderingRules => "ReorderingRules",
+            Self::LandedCosts => "LandedCosts",
+            Self::TraceabilityReport => "TraceabilityReport",
+            Self::TcInventoryParts => "TcInventoryParts",
+            Self::TcInventoryStock => "TcInventoryStock",
+            Self::TcInventoryBuilds => "TcInventoryBuilds",
+            Self::TcInventoryOrders => "TcInventoryOrders",
+            Self::CrmPipeline => "CrmPipeline",
+            Self::SalesQuotations => "SalesQuotations",
+            Self::PricelistsAndLoyalty => "PricelistsAndLoyalty",
+            Self::PosRestaurant => "PosRestaurant",
+            Self::BillsOfMaterial => "BillsOfMaterial",
+            Self::ManufacturingOrders => "ManufacturingOrders",
+            Self::WorkCenters => "WorkCenters",
+            Self::MaintenanceBoard => "MaintenanceBoard",
+            Self::RepairOrders => "RepairOrders",
+            Self::PurchaseRfqs => "PurchaseRfqs",
+            Self::PurchaseAgreements => "PurchaseAgreements",
+            Self::ThreeWayMatch => "ThreeWayMatch",
+            Self::OrgChart => "OrgChart",
+            Self::RecruitmentBoard => "RecruitmentBoard",
+            Self::TimeOffCalendar => "TimeOffCalendar",
+            Self::AttendanceKiosk => "AttendanceKiosk",
+            Self::ExpenseClaims => "ExpenseClaims",
+            Self::FleetContracts => "FleetContracts",
+            Self::ProjectKanban => "ProjectKanban",
+            Self::TimesheetGrid => "TimesheetGrid",
+            Self::TeamCalendar => "TeamCalendar",
+            Self::HelpdeskTickets => "HelpdeskTickets",
+            Self::FieldServiceBoard => "FieldServiceBoard",
+            Self::TcProjectPortfolio => "TcProjectPortfolio",
+            Self::TcProjectGantt => "TcProjectGantt",
+            Self::TcProjectBoard => "TcProjectBoard",
+            Self::TcProjectTimeCost => "TcProjectTimeCost",
+            Self::MailingLists => "MailingLists",
+            Self::EmailCampaigns => "EmailCampaigns",
+            Self::SmsCampaigns => "SmsCampaigns",
+            Self::MarketingAnalytics => "MarketingAnalytics",
             _ => return None,
         })
     }
@@ -436,6 +737,73 @@ pub struct TCraftApp {
     pub edit_item_is_service: bool,
     pub pos_barcode_input: String,
     pub pos_barcode_focus_pending: bool,
+    pub off_sync_rx: Option<std::sync::mpsc::Receiver<Result<Vec<crate::openfoodfacts_lookup::OpenFoodFactsProduct>, String>>>,
+    pub off_barcode_rx: Option<std::sync::mpsc::Receiver<(String, OffBarcodeTarget, Result<Option<crate::openfoodfacts_lookup::OpenFoodFactsProduct>, String>)>>,
+    pub wa_pdf_rx: Option<std::sync::mpsc::Receiver<(String, bool)>>,
+    pub login_totp_code: String,
+    pub show_chatter: bool,
+    pub chatter_note_draft: String,
+    pub chatter_activity_draft: String,
+    pub partner_search: String,
+    pub partner_selected_row: Option<usize>,
+    pub selected_partner_id: Option<String>,
+    pub partner_detail_tab: usize,
+    pub partner_name_draft: String,
+    pub partner_gstin_draft: String,
+    pub partner_email_draft: String,
+    pub partner_phone_draft: String,
+    pub partner_addr_draft: String,
+    pub partner_is_cust_draft: bool,
+    pub partner_is_vend_draft: bool,
+    pub product_catalog_tab: usize,
+    pub product_selected_row: Option<usize>,
+    pub prod_sku_draft: String,
+    pub prod_combo_draft: String,
+    pub prod_bc_draft: String,
+    pub prod_price_draft: String,
+    pub uom_from_draft: String,
+    pub uom_to_draft: String,
+    pub uom_factor_draft: String,
+    // Phase 1: Finance, Accounting & India GST state
+    pub phase1_fa_tab: usize,
+    pub selected_fa_idx: Option<usize>,
+    pub fa_name_draft: String,
+    pub fa_code_draft: String,
+    pub fa_cat_draft: String,
+    pub fa_acq_date_draft: String,
+    pub fa_val_draft: Decimal,
+    pub fa_salvage_draft: Decimal,
+    pub fa_months_draft: u32,
+    pub fa_degressive_draft: bool,
+    pub phase1_def_tab: usize,
+    pub def_name_draft: String,
+    pub def_amount_draft: Decimal,
+    pub def_months_draft: u32,
+    pub loan_name_draft: String,
+    pub loan_lender_draft: String,
+    pub loan_principal_draft: Decimal,
+    pub loan_rate_draft: Decimal,
+    pub loan_months_draft: u32,
+    pub cf_method: tcraft_accounting::CashFlowMethod,
+    pub cf_from_date: String,
+    pub cf_to_date: String,
+    pub phase1_analytic_tab: usize,
+    pub aa_name_draft: String,
+    pub aa_code_draft: String,
+    pub phase1_gst_tab: usize,
+    pub boe_no_draft: String,
+    pub boe_port_draft: String,
+    pub boe_supplier_draft: String,
+    pub boe_av_draft: Decimal,
+    pub boe_bcd_rate_draft: Decimal,
+    pub boe_igst_rate_draft: Decimal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffBarcodeTarget {
+    PosCart,
+    NewStockItem,
+    EditStockItem,
 }
 
 impl TCraftApp {
@@ -678,6 +1046,65 @@ impl TCraftApp {
             edit_item_is_service: false,
             pos_barcode_input: String::new(),
             pos_barcode_focus_pending: false,
+            off_sync_rx: None,
+            off_barcode_rx: None,
+            wa_pdf_rx: None,
+            login_totp_code: String::new(),
+            show_chatter: false,
+            chatter_note_draft: String::new(),
+            chatter_activity_draft: String::new(),
+            partner_search: String::new(),
+            partner_selected_row: None,
+            selected_partner_id: None,
+            partner_detail_tab: 0,
+            partner_name_draft: String::new(),
+            partner_gstin_draft: String::new(),
+            partner_email_draft: String::new(),
+            partner_phone_draft: String::new(),
+            partner_addr_draft: String::new(),
+            partner_is_cust_draft: true,
+            partner_is_vend_draft: false,
+            product_catalog_tab: 0,
+            product_selected_row: None,
+            prod_sku_draft: String::new(),
+            prod_combo_draft: String::new(),
+            prod_bc_draft: String::new(),
+            prod_price_draft: "0".into(),
+            uom_from_draft: "BOX".into(),
+            uom_to_draft: "NOS".into(),
+            uom_factor_draft: "12".into(),
+            phase1_fa_tab: 0,
+            selected_fa_idx: Some(0),
+            fa_name_draft: String::new(),
+            fa_code_draft: String::new(),
+            fa_cat_draft: "Plant & Machinery".into(),
+            fa_acq_date_draft: "2026-04-01".into(),
+            fa_val_draft: Decimal::from(100000),
+            fa_salvage_draft: Decimal::ZERO,
+            fa_months_draft: 60,
+            fa_degressive_draft: false,
+            phase1_def_tab: 0,
+            def_name_draft: String::new(),
+            def_amount_draft: Decimal::from(12000),
+            def_months_draft: 12,
+            loan_name_draft: String::new(),
+            loan_lender_draft: "SBI".into(),
+            loan_principal_draft: Decimal::from(500000),
+            loan_rate_draft: Decimal::from(10),
+            loan_months_draft: 24,
+            cf_method: tcraft_accounting::CashFlowMethod::Indirect,
+            cf_from_date: "2026-04-01".into(),
+            cf_to_date: "2027-03-31".into(),
+            phase1_analytic_tab: 0,
+            aa_name_draft: String::new(),
+            aa_code_draft: String::new(),
+            phase1_gst_tab: 0,
+            boe_no_draft: String::new(),
+            boe_port_draft: "INNSA1".into(),
+            boe_supplier_draft: String::new(),
+            boe_av_draft: Decimal::from(100000),
+            boe_bcd_rate_draft: Decimal::from(10),
+            boe_igst_rate_draft: Decimal::from(18),
         };
         app.reset_draft_voucher(VoucherType::Sales);
         for def in default_shortcuts() {
@@ -913,12 +1340,12 @@ impl TCraftApp {
             is_cancelled: false,
             entries: Vec::new(),
             items: Vec::new(),
-            total_taxable: 0.0,
-            total_cgst: 0.0,
-            total_sgst: 0.0,
-            total_igst: 0.0,
-            total_cess: 0.0,
-            grand_total: 0.0,
+            total_taxable: Decimal::ZERO,
+            total_cgst: Decimal::ZERO,
+            total_sgst: Decimal::ZERO,
+            total_igst: Decimal::ZERO,
+            total_cess: Decimal::ZERO,
+            grand_total: Decimal::ZERO,
             narration: String::new(),
             irn: String::new(),
             ack_no: String::new(),
@@ -930,7 +1357,8 @@ impl TCraftApp {
             bank_ref: String::new(),
             bill_allocations: Vec::new(),
             bank_tx_type: crate::models::BankTransactionType::Cheque,
-            round_off: 0.0,
+            round_off: Decimal::ZERO,
+            ..Default::default()
         }
     }
 
@@ -994,29 +1422,29 @@ impl TCraftApp {
                     description: item.name.clone(),
                     hsn_sac: item.hsn_sac.clone(),
                     godown: item.godown.clone(),
-                    qty: 1.0,
+                    qty: Decimal::ONE,
                     unit: item.unit.clone(),
                     rate: if vt == VoucherType::Purchase {
                         item.opening_rate
                     } else {
                         item.standard_selling_price
                     },
-                    discount_pct: 0.0,
-                    taxable_value: 0.0,
+                    discount_pct: Decimal::ZERO,
+                    taxable_value: Decimal::ZERO,
                     gst_rate: item.gst_rate,
-                    cgst: 0.0,
-                    sgst: 0.0,
-                    igst: 0.0,
-                    cess: 0.0,
-                    total: 0.0,
+                    cgst: Decimal::ZERO,
+                    sgst: Decimal::ZERO,
+                    igst: Decimal::ZERO,
+                    cess: Decimal::ZERO,
+                    total: Decimal::ZERO,
                 });
             }
         } else {
             let l1 = comp.ledgers.first().map(|l| l.id.clone()).unwrap_or_default();
             let l2 = comp.ledgers.get(1).map(|l| l.id.clone()).unwrap_or_else(|| l1.clone());
             v.entries = vec![
-                VoucherLedgerEntry { ledger_id: l1, drcr: DrCr::Dr, amount: 1000.0, cost_centre: String::new() },
-                VoucherLedgerEntry { ledger_id: l2, drcr: DrCr::Cr, amount: 1000.0, cost_centre: String::new() },
+                VoucherLedgerEntry { ledger_id: l1, drcr: DrCr::Dr, amount: Decimal::from(1000), cost_centre: String::new() },
+                VoucherLedgerEntry { ledger_id: l2, drcr: DrCr::Cr, amount: Decimal::from(1000), cost_centre: String::new() },
             ];
         }
         self.draft_voucher = v;
@@ -1030,12 +1458,12 @@ impl TCraftApp {
         let gst_on = comp.features.enable_gst;
 
         if self.draft_voucher.mode == VoucherMode::ItemInvoice && self.draft_voucher.voucher_type.supports_items() {
-            let mut t_taxable = 0.0;
-            let mut t_cgst = 0.0;
-            let mut t_sgst = 0.0;
-            let mut t_igst = 0.0;
-            let mut t_cess = 0.0;
-            let mut t_grand = 0.0;
+            let mut t_taxable = Decimal::ZERO;
+            let mut t_cgst = Decimal::ZERO;
+            let mut t_sgst = Decimal::ZERO;
+            let mut t_igst = Decimal::ZERO;
+            let mut t_cess = Decimal::ZERO;
+            let mut t_grand = Decimal::ZERO;
 
             for line in &mut self.draft_voucher.items {
                 let cess_rate = comp
@@ -1043,7 +1471,7 @@ impl TCraftApp {
                     .iter()
                     .find(|i| i.id == line.stock_item_id)
                     .map(|i| i.cess_rate)
-                    .unwrap_or(0.0);
+                    .unwrap_or(Decimal::ZERO);
                 let (taxable, cgst, sgst, igst, cess, total) = compute_line_gst(
                     line.qty,
                     line.rate,
@@ -1091,7 +1519,7 @@ impl TCraftApp {
                     cost_centre: String::new(),
                 });
             }
-            if !self.draft_voucher.sales_or_purchase_ledger_id.is_empty() && t_taxable > 0.0 {
+            if !self.draft_voucher.sales_or_purchase_ledger_id.is_empty() && t_taxable > Decimal::ZERO {
                 entries.push(VoucherLedgerEntry {
                     ledger_id: self.draft_voucher.sales_or_purchase_ledger_id.clone(),
                     drcr: acct_drcr,
@@ -1099,24 +1527,24 @@ impl TCraftApp {
                     cost_centre: String::new(),
                 });
             }
-            if t_cgst > 0.0 {
+            if t_cgst > Decimal::ZERO {
                 if let Some(l) = comp.ledgers.iter().find(|l| l.name == "CGST") {
                     entries.push(VoucherLedgerEntry { ledger_id: l.id.clone(), drcr: acct_drcr, amount: t_cgst, cost_centre: String::new() });
                 }
             }
-            if t_sgst > 0.0 {
+            if t_sgst > Decimal::ZERO {
                 if let Some(l) = comp.ledgers.iter().find(|l| l.name == "SGST") {
                     entries.push(VoucherLedgerEntry { ledger_id: l.id.clone(), drcr: acct_drcr, amount: t_sgst, cost_centre: String::new() });
                 }
             }
-            if t_igst > 0.0 {
+            if t_igst > Decimal::ZERO {
                 if let Some(l) = comp.ledgers.iter().find(|l| l.name == "IGST") {
                     entries.push(VoucherLedgerEntry { ledger_id: l.id.clone(), drcr: acct_drcr, amount: t_igst, cost_centre: String::new() });
                 }
             }
             self.draft_voucher.entries = entries;
         } else {
-            let dr_sum: f64 = self
+            let dr_sum: Decimal = self
                 .draft_voucher
                 .entries
                 .iter()
@@ -1131,21 +1559,21 @@ impl TCraftApp {
     pub fn save_draft_voucher(&mut self) {
         self.recalculate_draft_voucher();
         if self.draft_voucher.mode != VoucherMode::ItemInvoice {
-            let dr: f64 = self
+            let dr: Decimal = self
                 .draft_voucher
                 .entries
                 .iter()
                 .filter(|e| e.drcr == DrCr::Dr)
                 .map(|e| e.amount)
                 .sum();
-            let cr: f64 = self
+            let cr: Decimal = self
                 .draft_voucher
                 .entries
                 .iter()
                 .filter(|e| e.drcr == DrCr::Cr)
                 .map(|e| e.amount)
                 .sum();
-            if (dr - cr).abs() > 0.01 {
+            if (dr - cr).abs() > dec(0.01) {
                 self.set_status(
                     format!("Debit ({:.2}) and Credit ({:.2}) must match!", dr, cr),
                     true,
@@ -1155,13 +1583,39 @@ impl TCraftApp {
         }
 
         let mut v = self.draft_voucher.clone();
-        let comp_gstin = self.active_company().features.gstin.clone();
+        {
+            let comp = self.active_company();
+            let has_tax = v.total_cgst > Decimal::ZERO
+                || v.total_sgst > Decimal::ZERO
+                || v.total_igst > Decimal::ZERO;
+            let is_adviser = self
+                .ws
+                .auth_users
+                .iter()
+                .find(|u| Some(&u.id) == self.logged_in_user_id.as_ref())
+                .map(|u| u.role == UserRole::Admin)
+                .unwrap_or(true);
+            if !v.is_optional && !v.is_proforma {
+                if let Err(msg) = tcraft_accounting::check_lock_dates(
+                    comp.lock_date_all.as_deref(),
+                    comp.lock_date_tax.as_deref(),
+                    comp.lock_date_adviser.as_deref(),
+                    &v.date,
+                    has_tax,
+                    is_adviser,
+                ) {
+                    self.set_status(msg, true);
+                    return;
+                }
+            }
+        }
         let einv = self.active_company().features.enable_e_invoice;
-        if einv && v.voucher_type == VoucherType::Sales && v.irn.is_empty() && !v.is_optional {
-            let (irn, ack) = generate_mock_irn(&comp_gstin, &v.voucher_number, &v.date);
-            v.irn = irn;
-            v.ack_no = ack;
-            v.ack_date = v.date.clone();
+        if einv && v.voucher_type == VoucherType::Sales && v.irn.is_empty() && !v.is_optional && !v.is_proforma {
+            if let Ok((irn, ack, ack_dt, _qr)) = crate::gst::generate_live_irn_or_enqueue(self.active_company(), &v) {
+                v.irn = irn;
+                v.ack_no = ack;
+                v.ack_date = ack_dt;
+            }
         }
 
         let edit_id = self.editing_voucher_id.clone();
@@ -1367,7 +1821,17 @@ impl TCraftApp {
                     self.draft_voucher.is_cancelled = true;
                     self.set_status("Voucher marked as Cancelled (Ctrl+A to save)", false);
                 }
-            _ => {}
+                "toggle_chatter" => self.show_chatter = !self.show_chatter,
+                "erp_partners" => self.navigate(Screen::Partners),
+                "erp_pickings" => self.navigate(Screen::TransferPickings),
+                "erp_purchase_rfqs" => self.navigate(Screen::PurchaseRfqs),
+                "erp_crm" => self.navigate(Screen::CrmPipeline),
+                "erp_sales_quotes" => self.navigate(Screen::SalesQuotations),
+                "erp_mo" => self.navigate(Screen::ManufacturingOrders),
+                "erp_time_off" => self.navigate(Screen::TimeOffCalendar),
+                "erp_projects" => self.navigate(Screen::ProjectKanban),
+                "erp_marketing" => self.navigate(Screen::EmailCampaigns),
+                _ => {}
             }
         }
     }
@@ -1381,10 +1845,12 @@ impl TCraftApp {
         }
         let alt = i.modifiers.alt;
         let ctrl = i.modifiers.ctrl || i.modifiers.command;
+        let shift = i.modifiers.shift;
         match b.modifier.as_str() {
-            "Alt" => alt && !ctrl,
-            "Ctrl" => ctrl && !alt,
-            _ => !alt && !ctrl,
+            "Ctrl+Shift" => ctrl && shift && !alt,
+            "Alt" => alt && !ctrl && !shift,
+            "Ctrl" => ctrl && !alt && !shift,
+            _ => !alt && !ctrl && !shift,
         }
     }
 
@@ -1422,6 +1888,38 @@ impl TCraftApp {
             .unwrap_or(false)
     }
 
+    fn start_off_barcode_lookup(&mut self, code: &str, target: OffBarcodeTarget) {
+        let trimmed = code.trim().to_string();
+        if trimmed.is_empty() {
+            self.set_status("Enter a product name or barcode first (e.g. Parle-G or 8901719134845)", true);
+            return;
+        }
+        if self.off_barcode_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let lookup_code = trimmed.clone();
+        std::thread::spawn(move || {
+            let res = crate::openfoodfacts_lookup::lookup_barcode_or_name(&lookup_code);
+            let _ = tx.send((lookup_code, target, res));
+        });
+        self.off_barcode_rx = Some(rx);
+        self.set_status(format!("Looking up '{}' on Open Food Facts...", trimmed), false);
+    }
+
+    fn start_off_indian_sync(&mut self) {
+        if self.off_sync_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = crate::openfoodfacts_lookup::fetch_popular_indian_groceries(2);
+            let _ = tx.send(res);
+        });
+        self.off_sync_rx = Some(rx);
+        self.set_status("Fetching popular Indian grocery products from Open Food Facts...", false);
+    }
+
     pub fn show(&mut self, ctx: &Context) {
         if !self.font_initialized
             || self.ws.theme.font_family != self.applied_font_choice
@@ -1442,6 +1940,136 @@ impl TCraftApp {
         }
 
         apply_theme_to_egui(ctx, &self.ws.theme);
+
+        if let Some(rx) = &self.wa_pdf_rx {
+            match rx.try_recv() {
+                Ok((msg, is_err)) => {
+                    self.wa_pdf_rx = None;
+                    self.set_status(msg, is_err);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.wa_pdf_rx = None;
+                }
+            }
+        }
+
+        if let Some(rx) = &self.off_sync_rx {
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.off_sync_rx = None;
+                    match res {
+                        Ok(products) => {
+                            let total = products.len();
+                            let added = {
+                                let comp = self.active_company_mut();
+                                crate::openfoodfacts_lookup::merge_products_into_company(comp, &products)
+                            };
+                            if added > 0 {
+                                self.persist();
+                            }
+                            self.set_status(
+                                format!("Synced {} popular Indian grocery items from Open Food Facts ({} new)", total, added),
+                                false,
+                            );
+                        }
+                        Err(e) => {
+                            self.set_status(format!("Open Food Facts sync failed: {}", e), true);
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.off_sync_rx = None;
+                    self.set_status("Open Food Facts sync thread disconnected unexpectedly", true);
+                }
+            }
+        }
+
+        if let Some(rx) = &self.off_barcode_rx {
+            match rx.try_recv() {
+                Ok((code, target, res)) => {
+                    self.off_barcode_rx = None;
+                    match res {
+                        Ok(Some(prod)) => {
+                            let item = crate::openfoodfacts_lookup::product_to_stock_item(&prod);
+                            match target {
+                                OffBarcodeTarget::PosCart => {
+                                    {
+                                        let comp = self.active_company_mut();
+                                        if crate::pos::lookup_stock_item_by_barcode(comp, &code).is_none() {
+                                            comp.stock_items.push(item.clone());
+                                        }
+                                    }
+                                    if let Some(existing) = self.pos_cart.iter_mut().find(|c| c.item_id == item.id) {
+                                        existing.qty += Decimal::ONE;
+                                    } else {
+                                        self.pos_cart.push(PosCartLine {
+                                            item_id: item.id.clone(),
+                                            item_name: item.name.clone(),
+                                            hsn_sac: item.hsn_sac.clone(),
+                                            unit: item.unit.clone(),
+                                            qty: Decimal::ONE,
+                                            rate: Decimal::from(100),
+                                            discount_pct: Decimal::ZERO,
+                                            gst_rate: item.gst_rate,
+                                        });
+                                    }
+                                    self.persist();
+                                    self.set_status(
+                                        format!("Found '{}' ({}) on Open Food Facts -> added to catalog & cart", item.name, code),
+                                        false,
+                                    );
+                                    self.pos_barcode_input.clear();
+                                }
+                                OffBarcodeTarget::NewStockItem => {
+                                    self.new_item_barcode = item.barcode;
+                                    self.new_item_name = item.name.clone();
+                                    self.new_item_hsn = item.hsn_sac;
+                                    self.new_item_gst = format!("{}", item.gst_rate);
+                                    self.new_item_unit = item.unit;
+                                    self.set_status(
+                                        format!("Populated new stock item '{}' from Open Food Facts ({})", item.name, code),
+                                        false,
+                                    );
+                                }
+                                OffBarcodeTarget::EditStockItem => {
+                                    self.edit_item_barcode = item.barcode;
+                                    self.edit_item_name = item.name.clone();
+                                    self.edit_item_hsn = item.hsn_sac;
+                                    self.edit_item_gst = format!("{}", item.gst_rate);
+                                    self.edit_item_unit = item.unit;
+                                    self.set_status(
+                                        format!("Populated item '{}' from Open Food Facts ({})", item.name, code),
+                                        false,
+                                    );
+                                }
+                            }
+                        }
+                        Ok(None) => {
+                            self.set_status(
+                                format!("No local stock item or Open Food Facts product found for barcode '{}'", code),
+                                true,
+                            );
+                        }
+                        Err(e) => {
+                            self.set_status(format!("Open Food Facts lookup failed for '{}': {}", code, e), true);
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.off_barcode_rx = None;
+                    self.set_status("Open Food Facts lookup thread disconnected unexpectedly", true);
+                }
+            }
+        }
 
         if self.ws.setup_mode == SetupMode::Unconfigured {
             self.draw_setup_wizard(ctx);
@@ -1612,6 +2240,20 @@ impl TCraftApp {
                     self.goto_query.clear();
                     self.switch_to_focus_pending = true;
                 }
+                let overdue_cnt = self
+                    .active_company()
+                    .scheduled_activities
+                    .iter()
+                    .filter(|a| a.state != tcraft_core::ActivityState::Done)
+                    .count();
+                let bell_lbl = if overdue_cnt > 0 {
+                    format!("🔔 {}", overdue_cnt)
+                } else {
+                    "🔔".to_string()
+                };
+                if ui.small_button(bell_lbl).on_hover_text("Activity Inbox").clicked() {
+                    self.navigate(Screen::ActivityInbox);
+                }
             });
         });
 
@@ -1658,6 +2300,98 @@ impl TCraftApp {
                     Screen::LogisticsErp => self.draw_logistics_erp(ui),
                     Screen::PosBilling => self.draw_pos_billing(ctx, ui),
                     Screen::RemoteAccess => self.draw_remote_access(ctx, ui),
+                    erp_screen => {
+                        let tokens = tcraft_erp_ui::ErpDesignTokens::from_host(
+                            self.ws.theme.dark_mode,
+                            self.ws.theme.content_scale,
+                        );
+                        tcraft_erp_ui::with_erp_theme(ui, &tokens, |ui| {
+                            self.draw_erp_module_navbar(ui, &tokens, erp_screen);
+                            ui.add_space(6.0 * tokens.scale);
+                            match erp_screen {
+                            Screen::Partners => self.draw_partners(ctx, ui),
+                            Screen::ProductCatalog => self.draw_product_catalog(ctx, ui),
+                            Screen::SequencesAndCron => self.draw_sequences_and_cron(ui),
+                            Screen::ErpSettings => self.draw_erp_settings_screen(ui),
+                            Screen::ActivityInbox => self.draw_activity_inbox(ui),
+                            Screen::FixedAssets => self.draw_fixed_assets(ctx, ui),
+                            Screen::DeferredEntries => self.draw_deferred_entries(ctx, ui),
+                            Screen::CashFlowStatement => self.draw_cash_flow_statement(ctx, ui),
+                            Screen::AnalyticPlans => self.draw_analytic_plans(ctx, ui),
+                            Screen::Gstr2bReconcile => self.draw_gstr2b_reconcile(ctx, ui),
+                            Screen::BillOfEntry => self.draw_bill_of_entry(ctx, ui),
+                            Screen::WarehouseLocations => self.draw_warehouse_locations(ctx, ui),
+                            Screen::TransferPickings => self.draw_transfer_pickings(ctx, ui),
+                            Screen::ReorderingRules => self.draw_reordering_rules(ctx, ui),
+                            Screen::LandedCosts => self.draw_landed_costs(ctx, ui),
+                            Screen::TraceabilityReport => self.draw_traceability_report(ctx, ui),
+                            Screen::TcInventoryParts => self.draw_tcinventory_parts(ctx, ui),
+                            Screen::TcInventoryStock => self.draw_tcinventory_stock(ctx, ui),
+                            Screen::TcInventoryBuilds => self.draw_tcinventory_builds(ctx, ui),
+                            Screen::TcInventoryOrders => self.draw_tcinventory_orders(ctx, ui),
+                            Screen::CrmPipeline => self.draw_crm_pipeline(ctx, ui),
+                            Screen::SalesQuotations => self.draw_sales_quotations(ctx, ui),
+                            Screen::PricelistsAndLoyalty => self.draw_pricelists_and_loyalty(ctx, ui),
+                            Screen::PosRestaurant => self.draw_pos_restaurant(ctx, ui),
+                            Screen::BillsOfMaterial => self.draw_bills_of_material(ctx, ui),
+                            Screen::ManufacturingOrders => self.draw_manufacturing_orders(ctx, ui),
+                            Screen::WorkCenters => self.draw_work_centers(ctx, ui),
+                            Screen::MaintenanceBoard => self.draw_maintenance_board(ctx, ui),
+                            Screen::RepairOrders => self.draw_repair_orders(ctx, ui),
+                            Screen::PurchaseRfqs => self.draw_purchase_rfqs(ctx, ui),
+                            Screen::PurchaseAgreements => self.draw_purchase_agreements(ctx, ui),
+                            Screen::ThreeWayMatch => self.draw_three_way_match(ctx, ui),
+                            Screen::OrgChart => self.draw_org_chart(ctx, ui),
+                            Screen::RecruitmentBoard => self.draw_recruitment_board(ctx, ui),
+                            Screen::TimeOffCalendar => self.draw_time_off_calendar(ctx, ui),
+                            Screen::AttendanceKiosk => self.draw_attendance_kiosk(ctx, ui),
+                            Screen::ExpenseClaims => self.draw_expense_claims(ctx, ui),
+                            Screen::FleetContracts => self.draw_fleet_contracts(ctx, ui),
+                            Screen::ProjectKanban => self.draw_project_kanban(ctx, ui),
+                            Screen::TimesheetGrid => self.draw_timesheet_grid(ctx, ui),
+                            Screen::TeamCalendar => self.draw_team_calendar(ctx, ui),
+                            Screen::HelpdeskTickets => self.draw_helpdesk_tickets(ctx, ui),
+                            Screen::FieldServiceBoard => self.draw_field_service_board(ctx, ui),
+                            Screen::TcProjectPortfolio => self.draw_tcproject_portfolio(ctx, ui),
+                            Screen::TcProjectGantt => self.draw_tcproject_gantt(ctx, ui),
+                            Screen::TcProjectBoard => self.draw_tcproject_board(ctx, ui),
+                            Screen::TcProjectTimeCost => self.draw_tcproject_timecost(ctx, ui),
+                            Screen::MailingLists => self.draw_mailing_lists(ctx, ui),
+                            Screen::EmailCampaigns => self.draw_email_campaigns(ctx, ui),
+                            Screen::SmsCampaigns => self.draw_sms_campaigns(ctx, ui),
+                            Screen::MarketingAnalytics => self.draw_marketing_analytics(ctx, ui),
+                            _ => unreachable!("handled in outer match"),
+                        }
+                            if self.show_chatter && erp_screen != Screen::Partners {
+                                let pal = crate::ui_engine::UiPalette::from_theme(
+                                    &self.ws.theme,
+                                    ui.style().visuals.text_color(),
+                                );
+                                let entity_type = format!("{:?}", erp_screen);
+                                let msgs = self.active_company().chatter_messages.clone();
+                                let acts = self.active_company().scheduled_activities.clone();
+                                let (post_note, sched_sum, done_id) =
+                                    crate::ui_engine::chatter_drawer(
+                                        ctx,
+                                        &pal,
+                                        &mut self.show_chatter,
+                                        &entity_type,
+                                        "global",
+                                        &msgs,
+                                        &acts,
+                                        &mut self.chatter_note_draft,
+                                        &mut self.chatter_activity_draft,
+                                    );
+                                self.apply_chatter_actions(
+                                    &entity_type,
+                                    "global",
+                                    post_note,
+                                    sched_sum,
+                                    done_id,
+                                );
+                            }
+                        });
+                    }
                 }
                 self.tab_first_input_focus_pending = false;
             });
@@ -1693,6 +2427,287 @@ impl TCraftApp {
         }
         if self.show_calculator {
             self.draw_calculator_overlay(ctx);
+        }
+    }
+
+    fn draw_erp_module_navbar(
+        &mut self,
+        ui: &mut Ui,
+        tokens: &tcraft_erp_ui::ErpDesignTokens,
+        current: Screen,
+    ) {
+        let (module_title, nav_items): (&str, Vec<(&str, Screen)>) = match current {
+            Screen::Partners
+            | Screen::ProductCatalog
+            | Screen::SequencesAndCron
+            | Screen::ErpSettings
+            | Screen::ActivityInbox => (
+                "Core & Contacts",
+                vec![
+                    ("Partners", Screen::Partners),
+                    ("Products", Screen::ProductCatalog),
+                    ("Sequences & Jobs", Screen::SequencesAndCron),
+                    ("ERP Settings", Screen::ErpSettings),
+                    ("Activity Inbox", Screen::ActivityInbox),
+                ],
+            ),
+            Screen::FixedAssets
+            | Screen::DeferredEntries
+            | Screen::CashFlowStatement
+            | Screen::AnalyticPlans
+            | Screen::Gstr2bReconcile
+            | Screen::BillOfEntry => (
+                "Accounting Ext",
+                vec![
+                    ("Fixed Assets", Screen::FixedAssets),
+                    ("Deferred & Loans", Screen::DeferredEntries),
+                    ("Cash Flow", Screen::CashFlowStatement),
+                    ("Analytic Plans", Screen::AnalyticPlans),
+                    ("GSTR-2B", Screen::Gstr2bReconcile),
+                    ("Bill of Entry", Screen::BillOfEntry),
+                ],
+            ),
+            Screen::WarehouseLocations
+            | Screen::TransferPickings
+            | Screen::ReorderingRules
+            | Screen::LandedCosts
+            | Screen::TraceabilityReport
+            | Screen::TcInventoryParts
+            | Screen::TcInventoryStock
+            | Screen::TcInventoryBuilds
+            | Screen::TcInventoryOrders => (
+                "Inventory & WMS",
+                vec![
+                    ("Locations", Screen::WarehouseLocations),
+                    ("Transfers", Screen::TransferPickings),
+                    ("Reordering", Screen::ReorderingRules),
+                    ("Landed Costs", Screen::LandedCosts),
+                    ("Traceability", Screen::TraceabilityReport),
+                    ("Parts & BOMs", Screen::TcInventoryParts),
+                    ("Bin Stock & S/N", Screen::TcInventoryStock),
+                    ("Builds", Screen::TcInventoryBuilds),
+                    ("PO/SO/RMA", Screen::TcInventoryOrders),
+                ],
+            ),
+            Screen::PurchaseRfqs | Screen::PurchaseAgreements | Screen::ThreeWayMatch => (
+                "Purchase",
+                vec![
+                    ("RFQs & POs", Screen::PurchaseRfqs),
+                    ("Agreements", Screen::PurchaseAgreements),
+                    ("3-Way Match", Screen::ThreeWayMatch),
+                ],
+            ),
+            Screen::CrmPipeline
+            | Screen::SalesQuotations
+            | Screen::PricelistsAndLoyalty
+            | Screen::PosRestaurant => (
+                "Sales & CRM",
+                vec![
+                    ("CRM Pipeline", Screen::CrmPipeline),
+                    ("Quotations", Screen::SalesQuotations),
+                    ("Pricelists & Loyalty", Screen::PricelistsAndLoyalty),
+                    ("POS Restaurant", Screen::PosRestaurant),
+                ],
+            ),
+            Screen::BillsOfMaterial
+            | Screen::ManufacturingOrders
+            | Screen::WorkCenters
+            | Screen::MaintenanceBoard
+            | Screen::RepairOrders => (
+                "Manufacturing",
+                vec![
+                    ("BOMs", Screen::BillsOfMaterial),
+                    ("Orders", Screen::ManufacturingOrders),
+                    ("Work Centers", Screen::WorkCenters),
+                    ("Maintenance", Screen::MaintenanceBoard),
+                    ("Repairs", Screen::RepairOrders),
+                ],
+            ),
+            Screen::OrgChart
+            | Screen::RecruitmentBoard
+            | Screen::TimeOffCalendar
+            | Screen::AttendanceKiosk
+            | Screen::ExpenseClaims
+            | Screen::FleetContracts => (
+                "HR & Fleet",
+                vec![
+                    ("Org Chart", Screen::OrgChart),
+                    ("Recruitment", Screen::RecruitmentBoard),
+                    ("Time Off", Screen::TimeOffCalendar),
+                    ("Kiosk", Screen::AttendanceKiosk),
+                    ("Expenses", Screen::ExpenseClaims),
+                    ("Fleet", Screen::FleetContracts),
+                ],
+            ),
+            Screen::ProjectKanban
+            | Screen::TimesheetGrid
+            | Screen::TeamCalendar
+            | Screen::HelpdeskTickets
+            | Screen::FieldServiceBoard
+            | Screen::TcProjectPortfolio
+            | Screen::TcProjectGantt
+            | Screen::TcProjectBoard
+            | Screen::TcProjectTimeCost => (
+                "Projects & Ops",
+                vec![
+                    ("Kanban", Screen::ProjectKanban),
+                    ("Timesheets", Screen::TimesheetGrid),
+                    ("Calendar", Screen::TeamCalendar),
+                    ("Helpdesk", Screen::HelpdeskTickets),
+                    ("Field Service", Screen::FieldServiceBoard),
+                    ("Portfolio & Tasks", Screen::TcProjectPortfolio),
+                    ("Gantt & CPM", Screen::TcProjectGantt),
+                    ("Board & Sprints", Screen::TcProjectBoard),
+                    ("Time & Cost", Screen::TcProjectTimeCost),
+                ],
+            ),
+            Screen::MailingLists
+            | Screen::EmailCampaigns
+            | Screen::SmsCampaigns
+            | Screen::MarketingAnalytics => (
+                "Marketing",
+                vec![
+                    ("Mailing Lists", Screen::MailingLists),
+                    ("Email Campaigns", Screen::EmailCampaigns),
+                    ("SMS Campaigns", Screen::SmsCampaigns),
+                    ("Analytics", Screen::MarketingAnalytics),
+                ],
+            ),
+            _ => return,
+        };
+
+        let labels: Vec<&str> = nav_items.iter().map(|(l, _)| *l).collect();
+        let active_idx = nav_items
+            .iter()
+            .position(|(_, s)| *s == current)
+            .unwrap_or(0);
+        let company_name = self.active_company().name.clone();
+        let companies_owned: Vec<(String, String)> = self
+            .ws
+            .companies
+            .iter()
+            .map(|c| (c.id.clone(), c.name.clone()))
+            .collect();
+        let company_refs: Vec<(&str, &str)> = companies_owned
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str()))
+            .collect();
+        let active_company_id = self.ws.active_company_id.clone();
+        let discuss_unread = self.active_company().chatter_messages.len().min(99) as u32;
+        let activities_due = self
+            .active_company()
+            .scheduled_activities
+            .iter()
+            .filter(|a| a.state != tcraft_core::ActivityState::Done)
+            .count()
+            .min(99) as u32;
+        let user_initial = self
+            .login_username
+            .chars()
+            .next()
+            .or_else(|| self.ws.auth_users.first().and_then(|u| u.username.chars().next()))
+            .unwrap_or('A')
+            .to_uppercase()
+            .to_string();
+
+        let inv_groups: &[(&str, &[(&str, usize)])] = if module_title == "Inventory & WMS" {
+            &[
+                (
+                    "Parts & Stock",
+                    &[
+                        ("Parts, Categories & BOMs", 5),
+                        ("Bin Stock, Serials & QC", 6),
+                        ("Lot & Serial Traceability", 4),
+                    ],
+                ),
+                (
+                    "Warehouse",
+                    &[
+                        ("WH Locations", 0),
+                        ("Transfers / Pickings", 1),
+                        ("Reordering Rules", 2),
+                        ("Landed Costs", 3),
+                    ],
+                ),
+                (
+                    "Orders & Builds",
+                    &[
+                        ("Build Orders & FEFO", 7),
+                        ("PO / SO / RMA / Transfers", 8),
+                    ],
+                ),
+            ]
+        } else if module_title == "Projects & Ops" {
+            &[
+                (
+                    "Projects",
+                    &[
+                        ("Portfolio & Tasks", 5),
+                        ("Gantt & Critical Path", 6),
+                        ("Board & Sprints", 7),
+                        ("Time, Cost & Billing", 8),
+                    ],
+                ),
+                (
+                    "Operations",
+                    &[
+                        ("Task Kanban", 0),
+                        ("Timesheets", 1),
+                        ("Team Calendar", 2),
+                    ],
+                ),
+                (
+                    "Service",
+                    &[
+                        ("Helpdesk Tickets", 3),
+                        ("Field Service", 4),
+                    ],
+                ),
+            ]
+        } else {
+            &[]
+        };
+
+        let act = tcraft_erp_ui::erp_top_navbar(
+            ui,
+            tokens,
+            &tcraft_erp_ui::TopNavbarConfig {
+                module_title,
+                sub_menus: &labels,
+                active_sub_menu: active_idx,
+                sub_menu_groups: inv_groups,
+                discuss_unread,
+                activities_due,
+                company_name: &company_name,
+                companies: &company_refs,
+                active_company_id: &active_company_id,
+                user_initial: &user_initial,
+            },
+        );
+        if act.open_app_switcher {
+            self.show_goto = true;
+            self.goto_query.clear();
+            self.goto_focus_pending = true;
+        }
+        if let Some(idx) = act.selected_sub_menu {
+            if let Some((_, target)) = nav_items.get(idx) {
+                self.navigate(*target);
+            }
+        }
+        if act.open_discuss {
+            self.show_chatter = !self.show_chatter;
+        }
+        if act.open_activities {
+            self.navigate(Screen::ActivityInbox);
+        }
+        if let Some(cid) = act.selected_company_id {
+            if self.ws.active_company_id != cid {
+                self.ws.active_company_id = cid;
+                self.reset_draft_voucher(self.draft_voucher.voucher_type);
+                let new_name = self.active_company().name.clone();
+                self.set_status(format!("Switched to {}", new_name), false);
+                ui.ctx().request_repaint();
+            }
         }
     }
 
@@ -1739,8 +2754,9 @@ impl TCraftApp {
             });
 
             ui.menu_button("Vouchers", |ui| {
-                if ui.button("🛒 Point of Sale (POS Billing)").clicked() {
-                    self.navigate(Screen::PosBilling);
+                if ui.button("🧾 Voucher Entry (F4–F9)").clicked() {
+                    self.reset_draft_voucher(VoucherType::Sales);
+                    self.navigate(Screen::VoucherEntry);
                     ui.close_menu();
                 }
                 if ui.button("📄 Invoice Preview, Templates & PDF").clicked() {
@@ -1753,11 +2769,6 @@ impl TCraftApp {
                 }
                 if ui.button("📅 Day Book & Excel Export").clicked() {
                     self.navigate(Screen::DayBook);
-                    ui.close_menu();
-                }
-                ui.separator();
-                if ui.button("👥 Payroll & Employees (Ctrl+F4)").clicked() {
-                    self.navigate(Screen::Payroll);
                     ui.close_menu();
                 }
             });
@@ -1786,22 +2797,265 @@ impl TCraftApp {
             });
 
             ui.menu_button("ERP", |ui| {
-                if ui.button("🛒 Point of Sale (POS Billing)").clicked() {
-                    self.navigate(Screen::PosBilling);
-                    ui.close_menu();
-                }
-                if ui.button("🚚 Logistics, Batches & Multi-Currency").clicked() {
-                    self.navigate(Screen::LogisticsErp);
-                    ui.close_menu();
-                }
-                if ui.button("📑 TDS, Budgets, Cost Centres & POS").clicked() {
-                    self.navigate(Screen::ErpCompliance);
-                    ui.close_menu();
-                }
-                if ui.button("👥 Payroll & Employees (Ctrl+F4)").clicked() {
-                    self.navigate(Screen::Payroll);
-                    ui.close_menu();
-                }
+                ui.menu_button("Phase 0: Core Platform", |ui| {
+                    if ui.button("👥 Unified Partner Directory (Ctrl+Shift+P)").clicked() {
+                        self.navigate(Screen::Partners);
+                        ui.close_menu();
+                    }
+                    if ui.button("📦 Product Catalog & Variants").clicked() {
+                        self.navigate(Screen::ProductCatalog);
+                        ui.close_menu();
+                    }
+                    if ui.button("⚙ Sequences & Cron Jobs").clicked() {
+                        self.navigate(Screen::SequencesAndCron);
+                        ui.close_menu();
+                    }
+                    if ui.button("🔔 Activity Inbox").clicked() {
+                        self.navigate(Screen::ActivityInbox);
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Phase 1: Finance & GST", |ui| {
+                    if ui.button("🏛️ Fixed Assets & Depreciation").clicked() {
+                        self.navigate(Screen::FixedAssets);
+                        ui.close_menu();
+                    }
+                    if ui.button("📆 Deferred Entries & Loans").clicked() {
+                        self.navigate(Screen::DeferredEntries);
+                        ui.close_menu();
+                    }
+                    if ui.button("💸 Cash Flow Statement (Ind AS 7)").clicked() {
+                        self.navigate(Screen::CashFlowStatement);
+                        ui.close_menu();
+                    }
+                    if ui.button("📊 Analytic Plans, Fiscal Pos. & Terms").clicked() {
+                        self.navigate(Screen::AnalyticPlans);
+                        ui.close_menu();
+                    }
+                    if ui.button("🧾 GSTR-2B Reconciliation & Annual GST").clicked() {
+                        self.navigate(Screen::Gstr2bReconcile);
+                        ui.close_menu();
+                    }
+                    if ui.button("🚢 Customs Bill of Entry").clicked() {
+                        self.navigate(Screen::BillOfEntry);
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Phase 2: Inventory & Warehouse", |ui| {
+                    if ui.button("🏭 Warehouse Locations & Putaway").clicked() {
+                        self.navigate(Screen::WarehouseLocations);
+                        ui.close_menu();
+                    }
+                    if ui.button("📦 Transfer Pickings & Barcode Dock (Ctrl+Shift+I)").clicked() {
+                        self.navigate(Screen::TransferPickings);
+                        ui.close_menu();
+                    }
+                    if ui.button("🔁 Reordering Rules & Replenishment").clicked() {
+                        self.navigate(Screen::ReorderingRules);
+                        ui.close_menu();
+                    }
+                    if ui.button("⚓ Landed Costs & Valuation").clicked() {
+                        self.navigate(Screen::LandedCosts);
+                        ui.close_menu();
+                    }
+                    if ui.button("🔍 Lot & Serial Traceability").clicked() {
+                        self.navigate(Screen::TraceabilityReport);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("🧩 Parts, Categories & BOMs").clicked() {
+                        self.navigate(Screen::TcInventoryParts);
+                        ui.close_menu();
+                    }
+                    if ui.button("🏷 Bin Stock, Serials & QC").clicked() {
+                        self.navigate(Screen::TcInventoryStock);
+                        ui.close_menu();
+                    }
+                    if ui.button("🏗 Build Orders & FEFO").clicked() {
+                        self.navigate(Screen::TcInventoryBuilds);
+                        ui.close_menu();
+                    }
+                    if ui.button("📦 Orders, RMA & Transfers").clicked() {
+                        self.navigate(Screen::TcInventoryOrders);
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Phase 3: Procurement", |ui| {
+                    if ui.button("🛒 Purchase RFQs & Orders (Ctrl+Shift+R)").clicked() {
+                        self.navigate(Screen::PurchaseRfqs);
+                        ui.close_menu();
+                    }
+                    if ui.button("📜 Purchase Agreements & Tenders").clicked() {
+                        self.navigate(Screen::PurchaseAgreements);
+                        ui.close_menu();
+                    }
+                    if ui.button("✅ 3-Way Matching Queue").clicked() {
+                        self.navigate(Screen::ThreeWayMatch);
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Phase 4: CRM, Sales & POS", |ui| {
+                    if ui.button("🎯 CRM Pipeline & Forecast (Ctrl+Shift+L)").clicked() {
+                        self.navigate(Screen::CrmPipeline);
+                        ui.close_menu();
+                    }
+                    if ui.button("📑 Sales Quotations & Orders (Ctrl+Shift+Q)").clicked() {
+                        self.navigate(Screen::SalesQuotations);
+                        ui.close_menu();
+                    }
+                    if ui.button("🏷 Pricelists, Loyalty & Subscriptions").clicked() {
+                        self.navigate(Screen::PricelistsAndLoyalty);
+                        ui.close_menu();
+                    }
+                    if ui.button("🛒 Point of Sale (POS Billing)").clicked() {
+                        self.navigate(Screen::PosBilling);
+                        ui.close_menu();
+                    }
+                    if ui.button("🍽 POS Restaurant Floor & KOT").clicked() {
+                        self.navigate(Screen::PosRestaurant);
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Phase 5: Manufacturing & Maintenance", |ui| {
+                    if ui.button("🧩 Bills of Material (Multi-Level)").clicked() {
+                        self.navigate(Screen::BillsOfMaterial);
+                        ui.close_menu();
+                    }
+                    if ui.button("⚙ Manufacturing Orders & Shop Floor (Ctrl+Shift+M)").clicked() {
+                        self.navigate(Screen::ManufacturingOrders);
+                        ui.close_menu();
+                    }
+                    if ui.button("🏭 Work Centers & OEE Monitor").clicked() {
+                        self.navigate(Screen::WorkCenters);
+                        ui.close_menu();
+                    }
+                    if ui.button("🔧 Equipment Maintenance Board").clicked() {
+                        self.navigate(Screen::MaintenanceBoard);
+                        ui.close_menu();
+                    }
+                    if ui.button("🛠 Repair Orders & Warranty RMA").clicked() {
+                        self.navigate(Screen::RepairOrders);
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Phase 6: HR & Workforce", |ui| {
+                    if ui.button("🏢 Org Chart & Payslips").clicked() {
+                        self.navigate(Screen::OrgChart);
+                        ui.close_menu();
+                    }
+                    if ui.button("🧑‍💼 Recruitment Pipeline").clicked() {
+                        self.navigate(Screen::RecruitmentBoard);
+                        ui.close_menu();
+                    }
+                    if ui.button("🌴 Time Off & Leave Calendar (Ctrl+Shift+H)").clicked() {
+                        self.navigate(Screen::TimeOffCalendar);
+                        ui.close_menu();
+                    }
+                    if ui.button("🕒 Attendance Kiosk (PIN / Badge)").clicked() {
+                        self.navigate(Screen::AttendanceKiosk);
+                        ui.close_menu();
+                    }
+                    if ui.button("💳 Employee Expense Claims").clicked() {
+                        self.navigate(Screen::ExpenseClaims);
+                        ui.close_menu();
+                    }
+                    if ui.button("🚚 Fleet Contracts & Alerts").clicked() {
+                        self.navigate(Screen::FleetContracts);
+                        ui.close_menu();
+                    }
+                    if ui.button("👤 Payroll & Employees (Ctrl+F4)").clicked() {
+                        self.navigate(Screen::Payroll);
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Phase 7: Projects & Services", |ui| {
+                    if ui.button("📋 Projects & Task Kanban (Ctrl+Shift+K)").clicked() {
+                        self.navigate(Screen::ProjectKanban);
+                        ui.close_menu();
+                    }
+                    if ui.button("⏱ Weekly Timesheet Grid").clicked() {
+                        self.navigate(Screen::TimesheetGrid);
+                        ui.close_menu();
+                    }
+                    if ui.button("📆 Team Calendar & To-Do").clicked() {
+                        self.navigate(Screen::TeamCalendar);
+                        ui.close_menu();
+                    }
+                    if ui.button("🎧 Helpdesk Tickets & SLA").clicked() {
+                        self.navigate(Screen::HelpdeskTickets);
+                        ui.close_menu();
+                    }
+                    if ui.button("🚐 Field Service Dispatch").clicked() {
+                        self.navigate(Screen::FieldServiceBoard);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("🗂 Portfolio & Work Packages").clicked() {
+                        self.navigate(Screen::TcProjectPortfolio);
+                        ui.close_menu();
+                    }
+                    if ui.button("📈 Gantt Chart & Critical Path").clicked() {
+                        self.navigate(Screen::TcProjectGantt);
+                        ui.close_menu();
+                    }
+                    if ui.button("🧩 Agile Kanban, Sprints & Meetings").clicked() {
+                        self.navigate(Screen::TcProjectBoard);
+                        ui.close_menu();
+                    }
+                    if ui.button("💵 Time, Cost & GST Billing").clicked() {
+                        self.navigate(Screen::TcProjectTimeCost);
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Phase 8: Email & SMS Marketing", |ui| {
+                    if ui.button("📬 Mailing Lists & Segmentation").clicked() {
+                        self.navigate(Screen::MailingLists);
+                        ui.close_menu();
+                    }
+                    if ui.button("📧 Email Campaigns & A/B Editor (Ctrl+Shift+E)").clicked() {
+                        self.navigate(Screen::EmailCampaigns);
+                        ui.close_menu();
+                    }
+                    if ui.button("📱 SMS Campaigns & DLT Composer").clicked() {
+                        self.navigate(Screen::SmsCampaigns);
+                        ui.close_menu();
+                    }
+                    if ui.button("📊 Marketing Campaign Analytics").clicked() {
+                        self.navigate(Screen::MarketingAnalytics);
+                        ui.close_menu();
+                    }
+                });
+                ui.separator();
+                ui.menu_button("⚙ ERP Settings", |ui| {
+                    if ui.button("🛡 RBAC, MFA & Record Rules").clicked() {
+                        self.navigate(Screen::ErpSettings);
+                        ui.close_menu();
+                    }
+                    if ui.button("🔢 Document Sequences & Cron Jobs").clicked() {
+                        self.navigate(Screen::SequencesAndCron);
+                        ui.close_menu();
+                    }
+                    if ui.button("🛡 ERP Compliance (TDS/Budgets/Data Tools)").clicked() {
+                        self.navigate(Screen::ErpCompliance);
+                        ui.close_menu();
+                    }
+                    if ui.button("🚚 Logistics, Batches & Multi-Currency").clicked() {
+                        self.navigate(Screen::LogisticsErp);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("✨ Load Demo ERP Data (Fill Empty Modules)").clicked() {
+                        let comp = self.active_company_mut();
+                        let filled = crate::sample_data::ensure_demo_erp_data(comp);
+                        self.persist();
+                        if filled > 0 {
+                            self.set_status(format!("Loaded demo data into {} empty ERP module(s)", filled), false);
+                        } else {
+                            self.set_status("All ERP modules already contain data", false);
+                        }
+                        ui.close_menu();
+                    }
+                });
             });
 
             ui.menu_button("Tools", |ui| {
@@ -2402,6 +3656,50 @@ impl TCraftApp {
             }
             ui.checkbox(&mut self.draft_voucher.is_post_dated, "Ctrl+T: Post-Dated");
             ui.checkbox(&mut self.draft_voucher.is_optional, "Ctrl+L: Optional");
+            ui.checkbox(&mut self.draft_voucher.is_proforma, "Pro-Forma");
+            if let Some(eid) = self.editing_voucher_id.clone() {
+                if ui.button("↩ Reverse Entry").clicked() {
+                    let rev_date = self.active_date.clone();
+                    match crate::accounting::reverse_voucher_in_company(
+                        self.active_company_mut(),
+                        &eid,
+                        &rev_date,
+                        "Reversed from Voucher Entry",
+                        true,
+                    ) {
+                        Ok(rev_id) => {
+                            self.set_status(format!("Created immutable reversal voucher ({rev_id})."), false);
+                        }
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+            }
+            if self.draft_voucher.voucher_type == VoucherType::Sales && self.draft_voucher.grand_total > Decimal::ZERO {
+                if ui.button("🔗 Send Payment Link").clicked() {
+                    use tcraft_accounting::PaymentProvider;
+                    let gp = tcraft_accounting::GatewayProvider {
+                        provider: tcraft_accounting::PaymentProviderKind::Razorpay,
+                        merchant_id: self.active_company().id.clone(),
+                    };
+                    let req = tcraft_accounting::PaymentLinkRequest {
+                        voucher_id: self.draft_voucher.id.clone(),
+                        voucher_number: self.draft_voucher.voucher_number.clone(),
+                        amount: self.draft_voucher.grand_total,
+                        currency: "INR".into(),
+                        customer_name: "Customer".into(),
+                        customer_email: String::new(),
+                        customer_phone: String::new(),
+                    };
+                    match gp.generate_payment_link(&req) {
+                        Ok(res) => {
+                            self.draft_voucher.payment_link_url = Some(res.url.clone());
+                            self.draft_voucher.payment_provider_ref = Some(res.provider_ref);
+                            self.set_status(format!("Payment link generated: {}", res.url), false);
+                        }
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+            }
             if ui.button("Alt+A: GST Analysis").clicked() {
                 self.show_gst_analysis = true;
             }
@@ -2429,6 +3727,47 @@ impl TCraftApp {
                 ui.label("Date (YYYY-MM-DD):");
                 ui.add(egui::TextEdit::singleline(&mut self.draft_voucher.date).desired_width(125.0));
                 ui.end_row();
+
+                if !comp.payment_terms.is_empty() && self.draft_voucher.voucher_type.supports_items() {
+                    ui.label("Payment Term:");
+                    let selected_pt = self
+                        .draft_voucher
+                        .payment_term_id
+                        .as_deref()
+                        .and_then(|id| comp.payment_terms.iter().find(|p| p.id == id))
+                        .map(|p| p.name.as_str())
+                        .unwrap_or("Immediate");
+                    egui::ComboBox::from_id_salt("v_pt_combo")
+                        .selected_text(selected_pt)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.draft_voucher.payment_term_id, None, "Immediate");
+                            for pt in &comp.payment_terms {
+                                ui.selectable_value(
+                                    &mut self.draft_voucher.payment_term_id,
+                                    Some(pt.id.clone()),
+                                    &pt.name,
+                                );
+                            }
+                        });
+                    if let Some(pt) = self
+                        .draft_voucher
+                        .payment_term_id
+                        .as_deref()
+                        .and_then(|id| comp.payment_terms.iter().find(|p| p.id == id))
+                    {
+                        let inst = tcraft_accounting::compute_installments(
+                            pt,
+                            &self.draft_voucher.date,
+                            self.draft_voucher.grand_total,
+                        );
+                        if let Some(first) = inst.first() {
+                            ui.label(format!("Due: {} (₹{:.2})", first.date, first.amount));
+                        }
+                    } else if let Some(url) = &self.draft_voucher.payment_link_url {
+                        ui.label(format!("Pay Link: {url}"));
+                    }
+                    ui.end_row();
+                }
 
                 if self.draft_voucher.voucher_type.supports_items() {
                     ui.label("Party A/c Name:");
@@ -2566,23 +3905,23 @@ impl TCraftApp {
                         if ui.add(egui::TextEdit::singleline(&mut line.hsn_sac).desired_width(100.0)).changed() {
                             changed = true;
                         }
-                        if ui.add(egui::DragValue::new(&mut line.qty).speed(0.5).range(0.0..=100000.0)).changed() {
+                        if crate::ui_engine::drag_decimal(ui, &mut line.qty, 0.5, 0.0..=100000.0, "").changed() {
                             changed = true;
                         }
-                        if self.voucher_rate_inclusive && line.gst_rate > 0.0 {
-                            let mut incl_rate = round2(line.rate * (1.0 + line.gst_rate / 100.0));
-                            if ui.add(egui::DragValue::new(&mut incl_rate).speed(10.0).range(0.0..=10_000_000.0).suffix(" incl")).changed() {
+                        if self.voucher_rate_inclusive && line.gst_rate > Decimal::ZERO {
+                            let mut incl_rate = round2(line.rate * (Decimal::ONE + line.gst_rate / Decimal::from(100)));
+                            if crate::ui_engine::drag_decimal(ui, &mut incl_rate, 10.0, 0.0..=10_000_000.0, " incl").changed() {
                                 let (pre_tax, _) = split_inclusive_gst(incl_rate, line.gst_rate);
                                 line.rate = pre_tax;
                                 changed = true;
                             }
-                        } else if ui.add(egui::DragValue::new(&mut line.rate).speed(10.0).range(0.0..=10_000_000.0)).changed() {
+                        } else if crate::ui_engine::drag_decimal(ui, &mut line.rate, 10.0, 0.0..=10_000_000.0, "").changed() {
                             changed = true;
                         }
-                        if ui.add(egui::DragValue::new(&mut line.discount_pct).speed(0.5).range(0.0..=100.0)).changed() {
+                        if crate::ui_engine::drag_decimal(ui, &mut line.discount_pct, 0.5, 0.0..=100.0, "").changed() {
                             changed = true;
                         }
-                        if ui.add(egui::DragValue::new(&mut line.gst_rate).speed(0.5).range(0.0..=28.0)).changed() {
+                        if crate::ui_engine::drag_decimal(ui, &mut line.gst_rate, 0.5, 0.0..=28.0, "").changed() {
                             changed = true;
                         }
                         ui.label(format!("{:.2}", line.taxable_value));
@@ -2605,17 +3944,17 @@ impl TCraftApp {
                         description: it.name.clone(),
                         hsn_sac: it.hsn_sac.clone(),
                         godown: it.godown.clone(),
-                        qty: 1.0,
+                        qty: Decimal::ONE,
                         unit: it.unit.clone(),
                         rate: it.standard_selling_price,
-                        discount_pct: 0.0,
-                        taxable_value: 0.0,
+                        discount_pct: Decimal::ZERO,
+                        taxable_value: Decimal::ZERO,
                         gst_rate: it.gst_rate,
-                        cgst: 0.0,
-                        sgst: 0.0,
-                        igst: 0.0,
-                        cess: 0.0,
-                        total: 0.0,
+                        cgst: Decimal::ZERO,
+                        sgst: Decimal::ZERO,
+                        igst: Decimal::ZERO,
+                        cess: Decimal::ZERO,
+                        total: Decimal::ZERO,
                     });
                     changed = true;
                 }
@@ -2663,7 +4002,7 @@ impl TCraftApp {
                                     }
                                 }
                             });
-                        if ui.add(egui::DragValue::new(&mut entry.amount).speed(50.0).range(0.0..=100_000_000.0)).changed() {
+                        if crate::ui_engine::drag_decimal(ui, &mut entry.amount, 50.0, 0.0..=100_000_000.0, "").changed() {
                             changed = true;
                         }
                         ui.add(egui::TextEdit::singleline(&mut entry.cost_centre).desired_width(120.0));
@@ -2682,7 +4021,7 @@ impl TCraftApp {
                 self.draft_voucher.entries.push(VoucherLedgerEntry {
                     ledger_id: lid,
                     drcr: DrCr::Cr,
-                    amount: 0.0,
+                    amount: Decimal::ZERO,
                     cost_centre: String::new(),
                 });
                 changed = true;
@@ -2746,7 +4085,7 @@ impl TCraftApp {
                 .inner_margin(10.0)
                 .show(ui, |ui| {
                     ui.label(format!("Taxable: ₹ {:.2}", self.draft_voucher.total_taxable));
-                    if self.draft_voucher.total_igst > 0.0 {
+                    if self.draft_voucher.total_igst > Decimal::ZERO {
                         ui.label(format!("IGST: ₹ {:.2}", self.draft_voucher.total_igst));
                     } else {
                         ui.label(format!(
@@ -2775,7 +4114,7 @@ impl TCraftApp {
                     if !bank.upi_id.is_empty() {
                         let uri = build_upi_uri(
                             bank,
-                            self.draft_voucher.grand_total,
+                            dec_to_f64(self.draft_voucher.grand_total),
                             &self.draft_voucher.voucher_number,
                             "Invoice Payment",
                         );
@@ -2834,7 +4173,7 @@ impl TCraftApp {
                             self.draft_bill_name.trim().to_string()
                         };
                         let days: u32 = self.draft_bill_days.trim().parse().unwrap_or(0);
-                        let amt: f64 = self.draft_bill_amount.trim().parse().unwrap_or(self.draft_voucher.grand_total);
+                        let amt: Decimal = self.draft_bill_amount.trim().parse::<f64>().map(dec).unwrap_or(self.draft_voucher.grand_total);
                         let due = chrono::NaiveDate::parse_from_str(&self.draft_voucher.date, "%Y-%m-%d")
                             .map(|d| (d + chrono::Duration::days(days as i64)).format("%Y-%m-%d").to_string())
                             .unwrap_or_else(|_| self.draft_voucher.date.clone());
@@ -3063,7 +4402,7 @@ impl TCraftApp {
                                     id: format!("l_{}", chrono::Utc::now().timestamp_millis()),
                                     name: self.new_ledger_name.trim().into(),
                                     group: self.new_ledger_group.clone(),
-                                    opening_balance: op,
+                                    opening_balance: dec(op),
                                     opening_drcr: self.new_ledger_drcr,
                                     gstin: self.new_ledger_gstin.trim().to_uppercase(),
                                     state: sn.into(),
@@ -3072,8 +4411,8 @@ impl TCraftApp {
                                     address: self.new_ledger_addr.clone(),
                                     phone: String::new(),
                                     email: String::new(),
-                                    credit_limit: 0.0,
-                                    gst_rate: 0.0,
+                                    credit_limit: Decimal::ZERO,
+                                    gst_rate: Decimal::ZERO,
                                     is_bank_ledger: self.new_ledger_group == "Bank Accounts",
                                     maintain_bill_by_bill: self.new_ledger_billwise,
                                     default_credit_days: if self.new_ledger_billwise { 30 } else { 0 },
@@ -3149,7 +4488,27 @@ impl TCraftApp {
                         ui.label("Name:");
                         ui.add(egui::TextEdit::singleline(&mut self.new_item_name).desired_width(190.0));
                         ui.label("Barcode / SKU:");
-                        ui.add(egui::TextEdit::singleline(&mut self.new_item_barcode).desired_width(155.0).hint_text("e.g. 8901234500011"));
+                        ui.add(egui::TextEdit::singleline(&mut self.new_item_barcode).desired_width(155.0).hint_text("e.g. 8901719134845"));
+                        let lookup_busy = self.off_barcode_rx.is_some();
+                        if ui
+                            .add_enabled(
+                                !lookup_busy,
+                                egui::Button::new(if lookup_busy {
+                                    "⏳ Looking up..."
+                                } else {
+                                    "🔍 Barcode Lookup (OFF)"
+                                })
+                                .small(),
+                            )
+                            .clicked()
+                        {
+                            let query = if !self.new_item_barcode.trim().is_empty() {
+                                self.new_item_barcode.clone()
+                            } else {
+                                self.new_item_name.clone()
+                            };
+                            self.start_off_barcode_lookup(&query, OffBarcodeTarget::NewStockItem);
+                        }
                         ui.label("HSN/SAC:");
                         ui.add(egui::TextEdit::singleline(&mut self.new_item_hsn).desired_width(110.0));
                         if ui.small_button("🔍 HSN/SAC Lookup").clicked() {
@@ -3177,11 +4536,11 @@ impl TCraftApp {
                                 godown: self.new_item_godown.clone(),
                                 hsn_sac: self.new_item_hsn.trim().into(),
                                 taxability: Taxability::Taxable,
-                                gst_rate: gst,
-                                cess_rate: 0.0,
-                                opening_qty: qty,
-                                opening_rate: rate * 0.8,
-                                standard_selling_price: rate,
+                                gst_rate: dec(gst),
+                                cess_rate: Decimal::ZERO,
+                                opening_qty: dec(qty),
+                                opening_rate: dec(rate * 0.8),
+                                standard_selling_price: dec(rate),
                                 is_service: false,
                                 barcode: self.new_item_barcode.trim().into(),
                             };
@@ -3203,6 +4562,18 @@ impl TCraftApp {
                             ui.add(egui::TextEdit::singleline(&mut self.edit_item_name).desired_width(190.0));
                             ui.label("Barcode:");
                             ui.add(egui::TextEdit::singleline(&mut self.edit_item_barcode).desired_width(155.0));
+                            let lookup_busy = self.off_barcode_rx.is_some();
+                            if ui
+                                .add_enabled(!lookup_busy, egui::Button::new("🔍 Barcode Lookup (OFF)").small())
+                                .clicked()
+                            {
+                                let query = if !self.edit_item_barcode.trim().is_empty() {
+                                    self.edit_item_barcode.clone()
+                                } else {
+                                    self.edit_item_name.clone()
+                                };
+                                self.start_off_barcode_lookup(&query, OffBarcodeTarget::EditStockItem);
+                            }
                             ui.label("HSN/SAC:");
                             ui.add(egui::TextEdit::singleline(&mut self.edit_item_hsn).desired_width(110.0));
                             if ui.small_button("🔍 HSN/SAC Lookup").clicked() {
@@ -3236,11 +4607,11 @@ impl TCraftApp {
                                         it.name = new_name;
                                     }
                                     it.hsn_sac = new_hsn;
-                                    it.gst_rate = gst;
+                                    it.gst_rate = dec(gst);
                                     if !new_unit.is_empty() {
                                         it.unit = new_unit;
                                     }
-                                    it.standard_selling_price = rate;
+                                    it.standard_selling_price = dec(rate);
                                     it.barcode = new_bc;
                                     it.is_service = is_svc;
                                 }
@@ -3255,6 +4626,28 @@ impl TCraftApp {
                     });
                 }
 
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let syncing = self.off_sync_rx.is_some();
+                    if ui
+                        .add_enabled(
+                            !syncing,
+                            egui::Button::new(if syncing {
+                                "⏳ Syncing Popular Indian Groceries..."
+                            } else {
+                                "🌐 Sync Popular Indian Groceries (Open Food Facts)"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        self.start_off_indian_sync();
+                    }
+                    ui.label(
+                        RichText::new(format!("({} stock items in catalog)", comp.stock_items.len()))
+                            .small()
+                            .weak(),
+                    );
+                });
                 ui.add_space(6.0);
                 let mut start_edit: Option<StockItem> = None;
                 egui::Grid::new("items_tbl").striped(true).num_columns(8).spacing([12.0, 5.0]).show(ui, |ui| {
@@ -3372,6 +4765,12 @@ impl TCraftApp {
                     }
                 });
             }
+            8 => {
+                self.draw_rbac_settings_tab(ui);
+            }
+            9 => {
+                self.draw_sequences_and_cron(ui);
+            }
             _ => {
                 self.draw_payroll_inner(ui);
             }
@@ -3410,7 +4809,7 @@ impl TCraftApp {
                     ui.label(RichText::new("LIABILITIES").strong());
                     ui.separator();
                     for lb in &fin.trial_balance {
-                        if lb.nature == GroupNature::Liabilities && (lb.closing_cr - lb.closing_dr).abs() > 0.01 {
+                        if lb.nature == GroupNature::Liabilities && (lb.closing_cr - lb.closing_dr).abs() > dec(0.01) {
                             ui.horizontal(|ui| {
                                 ui.label(&lb.ledger_name);
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3434,7 +4833,7 @@ impl TCraftApp {
                     ui.label(RichText::new("ASSETS").strong());
                     ui.separator();
                     for lb in &fin.trial_balance {
-                        if lb.nature == GroupNature::Assets && (lb.closing_dr - lb.closing_cr).abs() > 0.01 {
+                        if lb.nature == GroupNature::Assets && (lb.closing_dr - lb.closing_cr).abs() > dec(0.01) {
                             ui.horizontal(|ui| {
                                 ui.label(&lb.ledger_name);
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3458,7 +4857,7 @@ impl TCraftApp {
                 ui.label(RichText::new("I. EQUITY AND LIABILITIES (Schedule III Vertical Format)").strong().color(Color32::from_rgb(14, 92, 148)));
                 ui.separator();
                 for lb in &fin.trial_balance {
-                    if lb.nature == GroupNature::Liabilities && (lb.closing_cr - lb.closing_dr).abs() > 0.01 {
+                    if lb.nature == GroupNature::Liabilities && (lb.closing_cr - lb.closing_dr).abs() > dec(0.01) {
                         ui.horizontal(|ui| {
                             ui.label(format!("{} ({})", lb.ledger_name, lb.group));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3479,7 +4878,7 @@ impl TCraftApp {
                 ui.label(RichText::new("II. ASSETS").strong().color(Color32::from_rgb(14, 92, 148)));
                 ui.separator();
                 for lb in &fin.trial_balance {
-                    if lb.nature == GroupNature::Assets && (lb.closing_dr - lb.closing_cr).abs() > 0.01 {
+                    if lb.nature == GroupNature::Assets && (lb.closing_dr - lb.closing_cr).abs() > dec(0.01) {
                         ui.horizontal(|ui| {
                             ui.label(format!("{} ({})", lb.ledger_name, lb.group));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3528,7 +4927,7 @@ impl TCraftApp {
                 ui.separator();
                 ui.label(format!("Opening Stock: ₹ {:.2}", fin.opening_stock_value));
                 for lb in &fin.trial_balance {
-                    if lb.nature == GroupNature::Expenses && (lb.closing_dr - lb.closing_cr).abs() > 0.01 {
+                    if lb.nature == GroupNature::Expenses && (lb.closing_dr - lb.closing_cr).abs() > dec(0.01) {
                         ui.horizontal(|ui| {
                             ui.label(format!("{} ({})", lb.ledger_name, lb.group));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3547,7 +4946,7 @@ impl TCraftApp {
                 ui.label(RichText::new("CR — INCOMES & CLOSING STOCK").strong());
                 ui.separator();
                 for lb in &fin.trial_balance {
-                    if lb.nature == GroupNature::Income && (lb.closing_cr - lb.closing_dr).abs() > 0.01 {
+                    if lb.nature == GroupNature::Income && (lb.closing_cr - lb.closing_dr).abs() > dec(0.01) {
                         ui.horizontal(|ui| {
                             ui.label(format!("{} ({})", lb.ledger_name, lb.group));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3879,6 +5278,43 @@ impl TCraftApp {
 
     fn draw_banking(&mut self, ui: &mut Ui) {
         ui.heading("Banking & Bank Reconciliation Statement (BRS — ICAI Standard)");
+        ui.collapsing("Payment Limit Guard (Single & Daily)", |ui| {
+            let single_k = egui::Id::new("bnk_single_lim");
+            let daily_k = egui::Id::new("bnk_daily_lim");
+            let today_k = egui::Id::new("bnk_today_disb");
+            let tx_k = egui::Id::new("bnk_tx_amt");
+            let mut single_lim = ui.ctx().data_mut(|d| d.get_temp::<Decimal>(single_k)).unwrap_or(Decimal::from(50_000));
+            let mut daily_lim = ui.ctx().data_mut(|d| d.get_temp::<Decimal>(daily_k)).unwrap_or(Decimal::from(100_000));
+            let mut today_disb = ui.ctx().data_mut(|d| d.get_temp::<Decimal>(today_k)).unwrap_or(Decimal::ZERO);
+            let mut tx_amt = ui.ctx().data_mut(|d| d.get_temp::<Decimal>(tx_k)).unwrap_or(Decimal::from(10_000));
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Single Limit ₹:");
+                crate::ui_engine::drag_decimal(ui, &mut single_lim, 1000.0, 0.0..=100_000_000.0, "");
+                ui.label("Daily Limit ₹:");
+                crate::ui_engine::drag_decimal(ui, &mut daily_lim, 1000.0, 0.0..=100_000_000.0, "");
+                ui.label("Disbursed Today ₹:");
+                crate::ui_engine::drag_decimal(ui, &mut today_disb, 1000.0, 0.0..=100_000_000.0, "");
+                ui.label("Tx Amount ₹:");
+                crate::ui_engine::drag_decimal(ui, &mut tx_amt, 500.0, 0.0..=100_000_000.0, "");
+            });
+            match tcraft_acct_parity::validate_bank_payment_limit(tx_amt, today_disb, single_lim, daily_lim) {
+                tcraft_acct_parity::PaymentLimitDecision::Approved => {
+                    ui.colored_label(Color32::from_rgb(21, 128, 61), format!("✔ Approved — ₹{tx_amt} is within single & daily limits"));
+                }
+                tcraft_acct_parity::PaymentLimitDecision::ExceedsSingleLimit { amount, limit } => {
+                    ui.colored_label(Color32::from_rgb(185, 28, 28), format!("✖ Blocked — ₹{amount} exceeds single limit ₹{limit}"));
+                }
+                tcraft_acct_parity::PaymentLimitDecision::ExceedsDailyLimit { projected_daily, limit } => {
+                    ui.colored_label(Color32::from_rgb(185, 28, 28), format!("✖ Blocked — Daily total ₹{projected_daily} exceeds daily limit ₹{limit}"));
+                }
+            }
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(single_k, single_lim);
+                d.insert_temp(daily_k, daily_lim);
+                d.insert_temp(today_k, today_disb);
+                d.insert_temp(tx_k, tx_amt);
+            });
+        });
         let comp = self.active_company().clone();
         if self.brs_bank_ledger_id.is_empty() {
             if let Some(bl) = comp.ledgers.iter().find(|l| l.group == "Bank Accounts") {
@@ -3949,6 +5385,22 @@ impl TCraftApp {
                 }
                 if ui.button("Parse CSV").clicked() && !self.brs_csv_input.trim().is_empty() {
                     self.brs_stmt_rows = parse_bank_statement_csv(&self.brs_csv_input);
+                }
+                if ui.button("📂 Import OFX/QIF/CAMT.053/MT940").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Bank Statements", &["ofx", "qfx", "qif", "xml", "mt940", "sta", "txt"])
+                        .pick_file()
+                    {
+                        match import_bank_statement_auto(&path, self.active_company()) {
+                            Ok(rows) if !rows.is_empty() => {
+                                let cnt = rows.len();
+                                self.brs_stmt_rows = rows;
+                                self.set_status(format!("Imported {} row(s) from {}", cnt, path.display()), false);
+                            }
+                            Ok(_) => self.set_status("No recognized OFX/QIF/CAMT.053/MT940 entries found.", true),
+                            Err(e) => self.set_status(format!("Import failed: {}", e), true),
+                        }
+                    }
                 }
                 if ui.button("⚡ F8: Auto-Reconcile Statement").clicked() {
                     let mut rows = self.brs_stmt_rows.clone();
@@ -5280,6 +6732,12 @@ impl TCraftApp {
                         });
                 });
             }
+            8 => {
+                self.draw_rbac_settings_tab(ui);
+            }
+            9 => {
+                self.draw_sequences_and_cron(ui);
+            }
             _ => {
                 // Bank Accounts & UPI Settings
                 let pal = self.palette(ui);
@@ -5341,7 +6799,7 @@ impl TCraftApp {
                                 upi_merchant_name: self.bank_merchant.trim().into(),
                                 is_default: is_first,
                                 cheque_printing_enabled: true,
-                                opening_balance: self.bank_opening.parse().unwrap_or(0.0),
+                                opening_balance: dec(self.bank_opening.parse().unwrap_or(0.0)),
                                 portal_url: self.bank_portal_url.trim().into(),
                                 cheque_books: Vec::new(),
                             };
@@ -5544,7 +7002,7 @@ impl TCraftApp {
             }
             if ui
                 .button("📎 Send PDF via WhatsApp")
-                .on_hover_text("Exports Invoice PDF, opens its folder for instant drag-drop, and launches WhatsApp")
+                .on_hover_text("Exports Invoice PDF, launches WhatsApp with the invoice summary, and attaches the PDF from your device")
                 .clicked()
             {
                 if let Some(v) = comp
@@ -5562,16 +7020,27 @@ impl TCraftApp {
                         .join(format!("Invoice_{}.pdf", safe_num));
                     match export_invoice_pdf(&out_path, &comp, v, self.preview_template, bank) {
                         Ok(()) => {
+                            let pdf_ok = std::fs::metadata(&out_path)
+                                .map(|m| m.is_file() && m.len() > 0)
+                                .unwrap_or(false);
+                            if !pdf_ok {
+                                self.set_status(format!("Exported PDF is missing or empty: {}", out_path.display()), true);
+                                return;
+                            }
+                            let pdf_name = out_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "Invoice.pdf".into());
                             let cloud_ready = !self.ws.whatsapp.cloud_api_phone_id.trim().is_empty()
                                 && !self.ws.whatsapp.cloud_api_token.trim().is_empty();
                             if cloud_ready {
                                 if self.wa_phone.trim().is_empty() {
                                     self.set_status("Enter recipient WhatsApp phone number to send PDF via Cloud API", true);
                                 } else {
-                                    let caption = format!(
-                                        "Invoice {} — ₹ {:.2} ({})",
-                                        v.voucher_number, v.grand_total, comp.name
-                                    );
+                                    let mut caption = build_whatsapp_invoice_text(&comp, v);
+                                    if caption.chars().count() > 1024 {
+                                        caption = caption.chars().take(1021).collect::<String>() + "...";
+                                    }
                                     match crate::whatsapp_share::send_whatsapp_cloud_pdf(
                                         &self.ws.whatsapp,
                                         &self.wa_phone,
@@ -5584,20 +7053,13 @@ impl TCraftApp {
                                 }
                             } else {
                                 let copied_pdf = crate::whatsapp_share::copy_pdf_file_to_clipboard(&out_path);
-                                let mut msg = build_whatsapp_invoice_text(&comp, v);
-                                msg.push_str(&format!(
-                                    "\n\n[Attached PDF: {}]",
-                                    out_path
-                                        .file_name()
-                                        .map(|n| n.to_string_lossy().to_string())
-                                        .unwrap_or_default()
-                                ));
-                                match open_whatsapp_chat(
+                                let msg = build_whatsapp_invoice_text(&comp, v);
+                                let launched_uri = match open_whatsapp_chat(
                                     &self.wa_phone,
                                     &self.ws.whatsapp.default_country_code,
                                     &msg,
                                 ) {
-                                    Ok(_launched) => {
+                                    Ok(launched) => {
                                         #[cfg(not(target_os = "macos"))]
                                         {
                                             let url = build_whatsapp_wa_me_url(
@@ -5607,6 +7069,7 @@ impl TCraftApp {
                                             );
                                             ctx.open_url(egui::OpenUrl::new_tab(url));
                                         }
+                                        launched
                                     }
                                     Err(_) => {
                                         let url = build_whatsapp_wa_me_url(
@@ -5614,17 +7077,46 @@ impl TCraftApp {
                                             &self.ws.whatsapp.default_country_code,
                                             &msg,
                                         );
-                                        ctx.open_url(egui::OpenUrl::new_tab(url));
+                                        ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
+                                        url
                                     }
+                                };
+
+                                if launched_uri.starts_with("whatsapp://") && copied_pdf {
+                                    let (tx, rx) = std::sync::mpsc::channel();
+                                    self.wa_pdf_rx = Some(rx);
+                                    let path_bg = out_path.clone();
+                                    let name_bg = pdf_name.clone();
+                                    std::thread::spawn(move || {
+                                        match crate::whatsapp_share::attach_pdf_to_whatsapp_desktop(&path_bg) {
+                                            Ok(()) => {
+                                                let _ = tx.send((
+                                                    format!("Opened WhatsApp & attached {} — review and press Send!", name_bg),
+                                                    false,
+                                                ));
+                                            }
+                                            Err(_) => {
+                                                crate::whatsapp_share::reveal_pdf_in_file_manager(&path_bg);
+                                                let _ = tx.send((
+                                                    format!("WhatsApp opened & {} copied to clipboard — press Cmd+V in chat (or drag from Finder) to send PDF!", name_bg),
+                                                    false,
+                                                ));
+                                            }
+                                        }
+                                    });
+                                    self.set_status(format!("Opening WhatsApp & attaching {}...", pdf_name), false);
+                                } else if copied_pdf {
+                                    self.set_status(
+                                        format!("Opened WhatsApp & copied {} to clipboard — press Cmd+V in chat to attach PDF!", pdf_name),
+                                        false,
+                                    );
+                                } else {
+                                    crate::whatsapp_share::reveal_pdf_in_file_manager(&out_path);
+                                    self.set_status(
+                                        format!("Opened WhatsApp & revealed {} — drag & drop the PDF into chat to send!", pdf_name),
+                                        false,
+                                    );
                                 }
-                                self.set_status(
-                                    if copied_pdf {
-                                        format!("Opened WhatsApp & copied PDF ({}) to clipboard — press Cmd+V in chat to send!", out_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
-                                    } else {
-                                        format!("Opened WhatsApp with invoice summary (PDF saved at {})", out_path.display())
-                                    },
-                                    false,
-                                );
                             }
                         }
                         Err(e) => self.set_status(e, true),
@@ -5657,14 +7149,14 @@ impl TCraftApp {
             InvoiceTemplate::ModernMinimal => Color32::from_rgb(61, 71, 166),
             InvoiceTemplate::CompactPos => Color32::from_rgb(20, 89, 71),
             InvoiceTemplate::DetailedGstEInvoice => Color32::from_rgb(36, 51, 82),
-            InvoiceTemplate::TallyGoodsInvoice | InvoiceTemplate::TallyServicesInvoice => Color32::from_rgb(89, 143, 199),
+            InvoiceTemplate::ClassicGoodsInvoice | InvoiceTemplate::ClassicServicesInvoice => Color32::from_rgb(89, 143, 199),
         };
 
         if matches!(
             self.preview_template,
-            InvoiceTemplate::TallyGoodsInvoice | InvoiceTemplate::TallyServicesInvoice
+            InvoiceTemplate::ClassicGoodsInvoice | InvoiceTemplate::ClassicServicesInvoice
         ) {
-            let is_services = self.preview_template == InvoiceTemplate::TallyServicesInvoice;
+            let is_services = self.preview_template == InvoiceTemplate::ClassicServicesInvoice;
             let cream = Color32::from_rgb(255, 242, 204);
             let party = comp.ledgers.iter().find(|l| l.id == v.party_ledger_id);
             let hsn_rows = build_hsn_summary(&v);
@@ -5725,7 +7217,7 @@ impl TCraftApp {
                             .inner_margin(8.0)
                             .show(&mut cols[1], |ui| {
                                 ui.set_min_width(ui.available_width());
-                                egui::Grid::new("tally_meta_grid").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                                egui::Grid::new("classic_meta_grid").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
                                     ui.label(RichText::new(format!("Invoice No.: {}", v.voucher_number)).strong());
                                     ui.label(RichText::new(format!("Dated: {}", v.date)).strong());
                                     ui.end_row();
@@ -5764,7 +7256,7 @@ impl TCraftApp {
                         });
 
                     if is_services {
-                        egui::Grid::new("tally_svc_grid").striped(true).num_columns(4).spacing([18.0, 4.0]).show(ui, |ui| {
+                        egui::Grid::new("classic_svc_grid").striped(true).num_columns(4).spacing([18.0, 4.0]).show(ui, |ui| {
                             ui.label(RichText::new("Sl. No.").strong());
                             ui.label(RichText::new("Particulars").strong());
                             ui.label(RichText::new("SAC").strong());
@@ -5779,7 +7271,7 @@ impl TCraftApp {
                             }
                         });
                     } else {
-                        egui::Grid::new("tally_goods_grid").striped(true).num_columns(7).spacing([14.0, 4.0]).show(ui, |ui| {
+                        egui::Grid::new("classic_goods_grid").striped(true).num_columns(7).spacing([14.0, 4.0]).show(ui, |ui| {
                             ui.label(RichText::new("Sl. No.").strong());
                             ui.label(RichText::new("Description of Goods").strong());
                             ui.label(RichText::new("HSN/SAC").strong());
@@ -5804,7 +7296,7 @@ impl TCraftApp {
 
                     // Tax & Total Summary
                     ui.horizontal(|ui| {
-                        if v.total_igst > 0.0 {
+                        if v.total_igst > Decimal::ZERO {
                             ui.label(RichText::new(format!("IGST: ₹ {:.2}", v.total_igst)).strong());
                         } else {
                             ui.label(RichText::new(format!("CGST: ₹ {:.2}   |   SGST: ₹ {:.2}", v.total_cgst, v.total_sgst)).strong());
@@ -5832,7 +7324,7 @@ impl TCraftApp {
                             ui.set_min_width(ui.available_width());
                             ui.label(RichText::new("Tax Analysis (HSN/SAC)").strong().small());
                         });
-                    egui::Grid::new("tally_hsn_grid").striped(true).num_columns(5).spacing([18.0, 4.0]).show(ui, |ui| {
+                    egui::Grid::new("classic_hsn_grid").striped(true).num_columns(5).spacing([18.0, 4.0]).show(ui, |ui| {
                         ui.label(RichText::new(if is_services { "SAC" } else { "HSN/SAC" }).strong());
                         ui.label(RichText::new("Taxable").strong());
                         ui.label(RichText::new("CGST").strong());
@@ -5868,7 +7360,7 @@ impl TCraftApp {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                             if let Some(b) = &bank {
                                 if !b.upi_id.is_empty() {
-                                    let uri = build_upi_uri(b, v.grand_total, &v.voucher_number, "Invoice Payment");
+                                    let uri = build_upi_uri(b, dec_to_f64(v.grand_total), &v.voucher_number, "Invoice Payment");
                                     if let Some(tex) = self.get_qr_texture(ctx, &uri) {
                                         ui.vertical_centered(|ui| {
                                             ui.image((tex.id(), Vec2::splat(76.0)));
@@ -5944,7 +7436,7 @@ impl TCraftApp {
                     });
                     if let Some(b) = &bank {
                         if !b.upi_id.is_empty() {
-                            let uri = build_upi_uri(b, v.grand_total, &v.voucher_number, "Invoice Payment");
+                            let uri = build_upi_uri(b, dec_to_f64(v.grand_total), &v.voucher_number, "Invoice Payment");
                             if let Some(tex) = self.get_qr_texture(ctx, &uri) {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     ui.vertical_centered(|ui| {
@@ -5964,9 +7456,9 @@ impl TCraftApp {
         ui.separator();
         for gc in &self.ws.group_companies {
             ui.label(RichText::new(&gc.name).strong().size(15.0));
-            let mut sum_sales = 0.0;
-            let mut sum_profit = 0.0;
-            let mut sum_cash = 0.0;
+            let mut sum_sales = Decimal::ZERO;
+            let mut sum_profit = Decimal::ZERO;
+            let mut sum_cash = Decimal::ZERO;
             for cid in &gc.member_company_ids {
                 if let Some(c) = self.ws.companies.iter().find(|x| x.id == *cid) {
                     let f = compute_financials(c, self.include_post_dated);
@@ -6092,13 +7584,13 @@ impl TCraftApp {
                         esi_number: self.emp_esi_no.trim().into(),
                         bank_account: self.emp_bank.trim().into(),
                         ifsc_code: self.emp_ifsc.trim().to_uppercase(),
-                        monthly_basic: self.emp_basic.trim().parse().unwrap_or(0.0),
-                        hra: self.emp_hra.trim().parse().unwrap_or(0.0),
-                        conveyance: self.emp_conv.trim().parse().unwrap_or(0.0),
+                        monthly_basic: dec(self.emp_basic.trim().parse().unwrap_or(0.0)),
+                        hra: dec(self.emp_hra.trim().parse().unwrap_or(0.0)),
+                        conveyance: dec(self.emp_conv.trim().parse().unwrap_or(0.0)),
                         pf_applicable: self.emp_pf,
                         esi_applicable: self.emp_esi,
                         pt_applicable: self.emp_pt,
-                        tds_monthly: self.emp_tds.trim().parse().unwrap_or(0.0),
+                        tds_monthly: dec(self.emp_tds.trim().parse().unwrap_or(0.0)),
                     };
                     self.active_company_mut().employees.push(emp);
                     self.persist();
@@ -6113,11 +7605,11 @@ impl TCraftApp {
 
         ui.add_space(8.0);
         let comp = self.active_company().clone();
-        let mut total_gross = 0.0;
-        let mut total_pf = 0.0;
-        let mut total_pt = 0.0;
-        let mut total_tds = 0.0;
-        let mut total_net = 0.0;
+        let mut total_gross = Decimal::ZERO;
+        let mut total_pf = Decimal::ZERO;
+        let mut total_pt = Decimal::ZERO;
+        let mut total_tds = Decimal::ZERO;
+        let mut total_net = Decimal::ZERO;
 
         egui::Grid::new("emp_tbl").striped(true).num_columns(9).spacing([12.0, 5.0]).show(ui, |ui| {
             ui.label(RichText::new("Employee").strong());
@@ -6133,11 +7625,11 @@ impl TCraftApp {
 
             for e in &comp.employees {
                 let gross = round2(e.monthly_basic + e.hra + e.conveyance);
-                let pf = if e.pf_applicable { round2(e.monthly_basic * 0.12) } else { 0.0 };
-                let esic = if e.esi_applicable && gross <= 21_000.0 { round2(gross * 0.0075) } else { 0.0 };
-                let pt = if e.pt_applicable { 200.0 } else { 0.0 };
+                let pf = if e.pf_applicable { round2(e.monthly_basic * dec(0.12)) } else { Decimal::ZERO };
+                let esic = if e.esi_applicable && gross <= Decimal::from(21_000) { round2(gross * dec(0.0075)) } else { Decimal::ZERO };
+                let pt = if e.pt_applicable { Decimal::from(200) } else { Decimal::ZERO };
                 let tds = round2(e.tds_monthly);
-                let net = round2((gross - pf - esic - pt - tds).max(0.0));
+                let net = round2((gross - pf - esic - pt - tds).max(Decimal::ZERO));
                 total_gross = round2(total_gross + gross);
                 total_pf = round2(total_pf + pf);
                 total_pt = round2(total_pt + pt);
@@ -6163,10 +7655,10 @@ impl TCraftApp {
             if let Some(e) = comp.employees.iter().find(|x| &x.id == emp_id) {
                 let mut open = true;
                 let gross = round2(e.monthly_basic + e.hra + e.conveyance);
-                let pf = if e.pf_applicable { round2(e.monthly_basic * 0.12) } else { 0.0 };
-                let esic = if e.esi_applicable && gross <= 21_000.0 { round2(gross * 0.0075) } else { 0.0 };
-                let pt = if e.pt_applicable { 200.0 } else { 0.0 };
-                let net = round2((gross - pf - esic - pt - e.tds_monthly).max(0.0));
+                let pf = if e.pf_applicable { round2(e.monthly_basic * dec(0.12)) } else { Decimal::ZERO };
+                let esic = if e.esi_applicable && gross <= Decimal::from(21_000) { round2(gross * dec(0.0075)) } else { Decimal::ZERO };
+                let pt = if e.pt_applicable { Decimal::from(200) } else { Decimal::ZERO };
+                let net = round2((gross - pf - esic - pt - e.tds_monthly).max(Decimal::ZERO));
                 scrollable_modal(
                     ui.ctx(),
                     "👤 Employee Onboarding Details",
@@ -6205,7 +7697,7 @@ impl TCraftApp {
         }
 
         ui.add_space(8.0);
-        if ui.button("💼 Process Monthly Payroll & Post Ctrl+F4 Voucher").clicked() && total_gross > 0.0 {
+        if ui.button("💼 Process Monthly Payroll & Post Ctrl+F4 Voucher").clicked() && total_gross > Decimal::ZERO {
             let sal_id = comp.ledgers.iter().find(|l| l.name == "Salaries & Wages").map(|l| l.id.clone()).unwrap_or_default();
             let pf_id = comp.ledgers.iter().find(|l| l.name == "EPF Payable").map(|l| l.id.clone()).unwrap_or_default();
             let pt_id = comp.ledgers.iter().find(|l| l.name == "Professional Tax Payable").map(|l| l.id.clone()).unwrap_or_default();
@@ -6215,17 +7707,17 @@ impl TCraftApp {
             let mut entries = vec![
                 VoucherLedgerEntry { ledger_id: sal_id, drcr: DrCr::Dr, amount: total_gross, cost_centre: "Head Office".into() },
             ];
-            if total_pf > 0.0 && !pf_id.is_empty() {
+            if total_pf > Decimal::ZERO && !pf_id.is_empty() {
                 entries.push(VoucherLedgerEntry { ledger_id: pf_id, drcr: DrCr::Cr, amount: total_pf, cost_centre: String::new() });
             }
-            if total_pt > 0.0 && !pt_id.is_empty() {
+            if total_pt > Decimal::ZERO && !pt_id.is_empty() {
                 entries.push(VoucherLedgerEntry { ledger_id: pt_id, drcr: DrCr::Cr, amount: total_pt, cost_centre: String::new() });
             }
-            if total_tds > 0.0 && !tds_id.is_empty() {
+            if total_tds > Decimal::ZERO && !tds_id.is_empty() {
                 entries.push(VoucherLedgerEntry { ledger_id: tds_id, drcr: DrCr::Cr, amount: total_tds, cost_centre: String::new() });
             }
             let residual_net = round2(total_gross - total_pf - total_pt - total_tds);
-            if residual_net > 0.0 && !bank_id.is_empty() {
+            if residual_net > Decimal::ZERO && !bank_id.is_empty() {
                 entries.push(VoucherLedgerEntry { ledger_id: bank_id, drcr: DrCr::Cr, amount: residual_net, cost_centre: String::new() });
             }
 
@@ -6247,10 +7739,10 @@ impl TCraftApp {
                 entries,
                 items: Vec::new(),
                 total_taxable: total_gross,
-                total_cgst: 0.0,
-                total_sgst: 0.0,
-                total_igst: 0.0,
-                total_cess: 0.0,
+                total_cgst: Decimal::ZERO,
+                total_sgst: Decimal::ZERO,
+                total_igst: Decimal::ZERO,
+                total_cess: Decimal::ZERO,
                 grand_total: total_gross,
                 narration: format!("Monthly Payroll processed for {} employees (Net ₹ {:.2})", comp.employees.len(), residual_net),
                 irn: String::new(),
@@ -6263,7 +7755,8 @@ impl TCraftApp {
                 bank_ref: String::new(),
                 bill_allocations: Vec::new(),
                 bank_tx_type: crate::models::BankTransactionType::Cheque,
-                round_off: 0.0,
+                round_off: Decimal::ZERO,
+                ..Default::default()
             };
             self.active_company_mut().vouchers.push(v);
             self.persist();
@@ -6648,8 +8141,8 @@ impl TCraftApp {
                         ui.label(&line.voucher_number);
                         ui.label(&line.voucher_type);
                         ui.label(&line.particulars);
-                        ui.label(if line.debit > 0.0 { format!("{:.2}", line.debit) } else { "-".into() });
-                        ui.label(if line.credit > 0.0 { format!("{:.2}", line.credit) } else { "-".into() });
+                        ui.label(if line.debit > Decimal::ZERO { format!("{:.2}", line.debit) } else { "-".into() });
+                        ui.label(if line.credit > Decimal::ZERO { format!("{:.2}", line.credit) } else { "-".into() });
                         ui.label(format!("₹ {:.2} {}", line.running_balance, line.running_drcr.label()));
                         ui.end_row();
                     }
@@ -7161,6 +8654,22 @@ impl TCraftApp {
                                     }
                                 }
                                 ui.end_row();
+                                let needs_mfa = self
+                                    .ws
+                                    .auth_users
+                                    .iter()
+                                    .find(|u| u.username.eq_ignore_ascii_case(self.login_username.trim()))
+                                    .map(|u| u.mfa_enabled)
+                                    .unwrap_or(false);
+                                if needs_mfa {
+                                    ui.label("TOTP Code:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.login_totp_code)
+                                            .desired_width(210.0)
+                                            .hint_text("6-digit MFA code or recovery code"),
+                                    );
+                                    ui.end_row();
+                                }
                             });
 
                         if !self.login_error.is_empty() {
@@ -7185,13 +8694,32 @@ impl TCraftApp {
                                     &self.login_password,
                                 ) {
                                     Ok(u) => {
-                                        self.logged_in_user_id = Some(u.id.clone());
-                                        self.login_password.clear();
-                                        self.login_error.clear();
-                                        self.set_status(
-                                            format!("Signed in as {} ({})", u.username, u.role.label()),
-                                            false,
-                                        );
+                                        let uid = u.id.clone();
+                                        let uname = u.username.clone();
+                                        let rlabel = u.role.label().to_string();
+                                        let mfa_on = u.mfa_enabled;
+                                        let now = chrono::Utc::now().timestamp();
+                                        let mfa_ok = if mfa_on {
+                                            if let Some(umut) = self.ws.auth_users.iter_mut().find(|x| x.id == uid) {
+                                                verify_totp_code(umut, &self.login_totp_code, now)
+                                            } else {
+                                                false
+                                            }
+                                        } else {
+                                            true
+                                        };
+                                        if mfa_ok {
+                                            self.logged_in_user_id = Some(uid);
+                                            self.login_password.clear();
+                                            self.login_totp_code.clear();
+                                            self.login_error.clear();
+                                            self.set_status(
+                                                format!("Signed in as {} ({})", uname, rlabel),
+                                                false,
+                                            );
+                                        } else {
+                                            self.login_error = "Invalid MFA TOTP or recovery code".into();
+                                        }
                                     }
                                     Err(e) => self.login_error = e,
                                 }
@@ -7362,6 +8890,58 @@ impl TCraftApp {
                                     }
                                     SearchEntityKind::StockItem | SearchEntityKind::Employee => {
                                         open_tab_req = Some((Screen::Masters, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::Partner => {
+                                        self.selected_partner_id = Some(hit.id);
+                                        open_tab_req = Some((Screen::Partners, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::ProductVariant => {
+                                        open_tab_req = Some((Screen::ProductCatalog, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::Activity => {
+                                        open_tab_req = Some((Screen::ActivityInbox, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::FixedAsset => {
+                                        open_tab_req = Some((Screen::FixedAssets, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::BillOfEntry => {
+                                        open_tab_req = Some((Screen::BillOfEntry, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::StockPicking => {
+                                        open_tab_req = Some((Screen::TransferPickings, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::StockLot => {
+                                        open_tab_req = Some((Screen::TraceabilityReport, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::CrmLead => {
+                                        open_tab_req = Some((Screen::CrmPipeline, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::SalesOrder => {
+                                        open_tab_req = Some((Screen::SalesQuotations, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::BillOfMaterial => {
+                                        open_tab_req = Some((Screen::BillsOfMaterial, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::ManufacturingOrder => {
+                                        open_tab_req = Some((Screen::ManufacturingOrders, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::PurchaseOrder => {
+                                        open_tab_req = Some((Screen::PurchaseRfqs, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::HrEmployee => {
+                                        open_tab_req = Some((Screen::OrgChart, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::ExpenseClaim => {
+                                        open_tab_req = Some((Screen::ExpenseClaims, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::ProjectTask => {
+                                        open_tab_req = Some((Screen::ProjectKanban, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::HelpdeskTicket => {
+                                        open_tab_req = Some((Screen::HelpdeskTickets, Some(hit.title)));
+                                    }
+                                    SearchEntityKind::MarketingCampaign => {
+                                        open_tab_req = Some((Screen::EmailCampaigns, Some(hit.title)));
                                     }
                                 }
                                 break;
@@ -7754,7 +9334,7 @@ impl TCraftApp {
                             id: lid.clone(),
                             name: self.new_ledger_name.trim().into(),
                             group: "Sundry Debtors".into(),
-                            opening_balance: 0.0,
+                            opening_balance: Decimal::ZERO,
                             opening_drcr: DrCr::Dr,
                             gstin: self.new_ledger_gstin.trim().to_uppercase(),
                             state: sn.into(),
@@ -7763,8 +9343,8 @@ impl TCraftApp {
                             address: String::new(),
                             phone: String::new(),
                             email: String::new(),
-                            credit_limit: 0.0,
-                            gst_rate: 0.0,
+                            credit_limit: Decimal::ZERO,
+                            gst_rate: Decimal::ZERO,
                             is_bank_ledger: false,
                             maintain_bill_by_bill: false,
                             default_credit_days: 0,
@@ -7812,8 +9392,8 @@ impl TCraftApp {
                         ui.add(egui::TextEdit::singleline(&mut self.tds_rate).desired_width(75.0));
                         ui.checkbox(&mut self.tds_is_tcs, "TCS (instead of TDS)");
                         if ui.button("+ Add TDS/TCS Entry").clicked() {
-                            let gross = self.tds_gross.trim().parse::<f64>().unwrap_or(0.0);
-                            let base_rate = self.tds_rate.trim().parse::<f64>().unwrap_or(0.0);
+                            let gross = dec(self.tds_gross.trim().parse::<f64>().unwrap_or(0.0));
+                            let base_rate = dec(self.tds_rate.trim().parse::<f64>().unwrap_or(0.0));
                             let (eff_rate, tax) = compute_tds_tcs_tax(gross, base_rate, &self.tds_pan, self.tds_is_tcs);
                             let entry = TdsTcsEntry {
                                 id: format!("tds_{}", chrono::Utc::now().timestamp_millis()),
@@ -7877,7 +9457,7 @@ impl TCraftApp {
                         ui.label("Budget ₹:");
                         ui.add(egui::TextEdit::singleline(&mut self.budget_amount).desired_width(100.0));
                         if ui.button("+ Save Budget").clicked() && !self.budget_name.trim().is_empty() {
-                            let amt = self.budget_amount.trim().parse::<f64>().unwrap_or(0.0);
+                            let amt = dec(self.budget_amount.trim().parse::<f64>().unwrap_or(0.0));
                             let entry = BudgetEntry {
                                 id: format!("bud_{}", chrono::Utc::now().timestamp_millis()),
                                 name: self.budget_name.trim().to_string(),
@@ -7920,7 +9500,7 @@ impl TCraftApp {
                     ui.label("Annual Interest Rate (% p.a.):");
                     ui.add(egui::TextEdit::singleline(&mut self.interest_rate_pct).desired_width(85.0));
                 });
-                let rate = self.interest_rate_pct.trim().parse::<f64>().unwrap_or(18.0);
+                let rate = dec(self.interest_rate_pct.trim().parse::<f64>().unwrap_or(18.0));
                 let comp = self.active_company().clone();
                 let rows = compute_overdue_interest(&comp, rate, &self.active_date);
                 egui::Grid::new("int_grid").striped(true).num_columns(6).spacing([12.0, 4.0]).show(ui, |ui| {
@@ -7952,7 +9532,7 @@ impl TCraftApp {
                     let it_id = it.id.clone();
                     let it_name = it.name.clone();
                     if ui.button(format!("Set Reorder Level = 25 on {}", it_name)).clicked() {
-                        self.active_company_mut().reorder_levels.insert(it_id, 25.0);
+                        self.active_company_mut().reorder_levels.insert(it_id, dec(25.0));
                         self.persist();
                     }
                 }
@@ -8067,12 +9647,12 @@ impl TCraftApp {
                             to_station: self.lr_to.trim().to_string(),
                             packages: self.lr_pkgs.trim().parse().unwrap_or(1),
                             goods_desc: "General Freight".into(),
-                            actual_weight: self.lr_weight.trim().parse().unwrap_or(0.0),
-                            charged_weight: self.lr_weight.trim().parse().unwrap_or(0.0),
-                            freight_amount: freight,
-                            hamali_loading: 0.0,
-                            other_charges: 0.0,
-                            total_freight: freight,
+                            actual_weight: dec(self.lr_weight.trim().parse().unwrap_or(0.0)),
+                            charged_weight: dec(self.lr_weight.trim().parse().unwrap_or(0.0)),
+                            freight_amount: dec(freight),
+                            hamali_loading: Decimal::ZERO,
+                            other_charges: Decimal::ZERO,
+                            total_freight: dec(freight),
                             vehicle_id: String::new(),
                             eway_bill_no: self.lr_ewb.trim().to_string(),
                             status: LrStatus::Booked,
@@ -8150,11 +9730,11 @@ impl TCraftApp {
                                 branch_code: self.br_code.trim().to_string(),
                                 route: self.trip_route.trim().to_string(),
                                 lr_ids,
-                                hire_payable: self.trip_hire.trim().parse().unwrap_or(0.0),
-                                diesel_expense: self.trip_diesel.trim().parse().unwrap_or(0.0),
-                                toll_parking: 0.0,
-                                loading_unloading: 0.0,
-                                advance_paid: 0.0,
+                                hire_payable: dec(self.trip_hire.trim().parse().unwrap_or(0.0)),
+                                diesel_expense: dec(self.trip_diesel.trim().parse().unwrap_or(0.0)),
+                                toll_parking: Decimal::ZERO,
+                                loading_unloading: Decimal::ZERO,
+                                advance_paid: Decimal::ZERO,
                                 settled: false,
                             };
                             self.active_company_mut().trips.push(entry);
@@ -8205,7 +9785,7 @@ impl TCraftApp {
                                     owner_name: self.veh_owner.trim().to_string(),
                                     driver_name: self.veh_driver.trim().to_string(),
                                     driver_phone: String::new(),
-                                    capacity_tons: 16.0,
+                                    capacity_tons: dec(16.0),
                                     is_owned: false,
                                 };
                                 self.active_company_mut().vehicles.push(entry);
@@ -8218,6 +9798,12 @@ impl TCraftApp {
                         }
                     });
                 });
+            }
+            8 => {
+                self.draw_rbac_settings_tab(ui);
+            }
+            9 => {
+                self.draw_sequences_and_cron(ui);
             }
             _ => {
                 let mis = compute_logistics_mis(self.active_company());
@@ -8266,12 +9852,12 @@ impl TCraftApp {
                 if ui.button("Close Shift").clicked() {
                     let counted: f64 = self.pos_shift_counted.trim().parse().unwrap_or(0.0);
                     if let Some(s) = self.ws.pos_shifts.iter_mut().find(|x| x.is_open) {
-                        close_pos_shift(s, counted);
-                        let var = s.cash_variance().unwrap_or(0.0);
+                        close_pos_shift(s, dec(counted));
+                        let var = s.cash_variance().unwrap_or(Decimal::ZERO);
                         self.persist();
                         self.set_status(
                             format!("POS Shift closed. Cash variance: ₹ {:.2}", var),
-                            var.abs() > 1.0,
+                            var.abs() > Decimal::ONE,
                         );
                     }
                 }
@@ -8280,7 +9866,7 @@ impl TCraftApp {
                 ui.add(egui::TextEdit::singleline(&mut self.pos_shift_float).desired_width(115.0));
                 if ui.button("▶ Open POS Shift").clicked() {
                     let float_amt: f64 = self.pos_shift_float.trim().parse().unwrap_or(0.0);
-                    let shift = open_pos_shift(&cashier, float_amt);
+                    let shift = open_pos_shift(&cashier, dec(float_amt));
                     self.ws.pos_shifts.push(shift);
                     self.persist();
                     self.set_status("Opened new POS cash drawer shift", false);
@@ -8320,29 +9906,43 @@ impl TCraftApp {
                                 if let Some(existing) =
                                     self.pos_cart.iter_mut().find(|c| c.item_id == it.id)
                                 {
-                                    existing.qty += 1.0;
+                                    existing.qty += Decimal::ONE;
                                 } else {
                                     self.pos_cart.push(PosCartLine {
                                         item_id: it.id.clone(),
                                         item_name: it.name.clone(),
                                         hsn_sac: it.hsn_sac.clone(),
                                         unit: it.unit.clone(),
-                                        qty: 1.0,
-                                        rate: if it.standard_selling_price > 0.0 {
+                                        qty: Decimal::ONE,
+                                        rate: if it.standard_selling_price > Decimal::ZERO {
                                             it.standard_selling_price
                                         } else {
-                                            100.0
+                                            Decimal::from(100)
                                         },
-                                        discount_pct: 0.0,
+                                        discount_pct: Decimal::ZERO,
                                         gst_rate: it.gst_rate,
                                     });
                                 }
                                 self.set_status(format!("Scanned '{}' ({}) -> +1", it.name, code), false);
                                 self.pos_barcode_input.clear();
                             } else {
-                                self.set_status(format!("No stock item found for barcode '{}'", code), true);
+                                self.start_off_barcode_lookup(&code, OffBarcodeTarget::PosCart);
                             }
                             self.pos_barcode_focus_pending = true;
+                        }
+                        let syncing = self.off_sync_rx.is_some();
+                        if ui
+                            .add_enabled(
+                                !syncing,
+                                egui::Button::new(if syncing {
+                                    "⏳ Syncing OFF..."
+                                } else {
+                                    "🌐 Sync Indian Groceries (OFF)"
+                                }),
+                            )
+                            .clicked()
+                        {
+                            self.start_off_indian_sync();
                         }
                     });
                     ui.horizontal(|ui| {
@@ -8380,20 +9980,20 @@ impl TCraftApp {
                                 if let Some(existing) =
                                     self.pos_cart.iter_mut().find(|c| c.item_id == it.id)
                                 {
-                                    existing.qty += 1.0;
+                                    existing.qty += Decimal::ONE;
                                 } else {
                                     self.pos_cart.push(PosCartLine {
                                         item_id: it.id.clone(),
                                         item_name: it.name.clone(),
                                         hsn_sac: it.hsn_sac.clone(),
                                         unit: it.unit.clone(),
-                                        qty: 1.0,
-                                        rate: if it.standard_selling_price > 0.0 {
+                                        qty: Decimal::ONE,
+                                        rate: if it.standard_selling_price > Decimal::ZERO {
                                             it.standard_selling_price
                                         } else {
-                                            100.0
+                                            Decimal::from(100)
                                         },
-                                        discount_pct: 0.0,
+                                        discount_pct: Decimal::ZERO,
                                         gst_rate: it.gst_rate,
                                     });
                                 }
@@ -8482,16 +10082,16 @@ impl TCraftApp {
                             for (idx, line) in self.pos_cart.iter_mut().enumerate() {
                                 ui.label(&line.item_name);
                                 ui.horizontal(|ui| {
-                                    if ui.small_button("-").clicked() && line.qty > 1.0 {
-                                        line.qty -= 1.0;
+                                    if ui.small_button("-").clicked() && line.qty > Decimal::ONE {
+                                        line.qty -= Decimal::ONE;
                                     }
                                     ui.label(format!("{:.0}", line.qty));
                                     if ui.small_button("+").clicked() {
-                                        line.qty += 1.0;
+                                        line.qty += Decimal::ONE;
                                     }
                                 });
                                 ui.label(format!("{:.2}", line.rate));
-                                ui.add(egui::DragValue::new(&mut line.discount_pct).range(0.0..=100.0).speed(1.0));
+                                crate::ui_engine::drag_decimal(ui, &mut line.discount_pct, 1.0, 0.0..=100.0, "");
                                 if ui.small_button("✖").clicked() {
                                     remove_idx = Some(idx);
                                 }
@@ -8533,10 +10133,10 @@ impl TCraftApp {
                         });
 
                     let tender = PosTender {
-                        cash_amount: self.pos_tender_cash.trim().parse().unwrap_or(0.0),
-                        upi_amount: self.pos_tender_upi.trim().parse().unwrap_or(0.0),
-                        card_amount: self.pos_tender_card.trim().parse().unwrap_or(0.0),
-                        credit_note_amount: self.pos_tender_credit.trim().parse().unwrap_or(0.0),
+                        cash_amount: dec(self.pos_tender_cash.trim().parse().unwrap_or(0.0)),
+                        upi_amount: dec(self.pos_tender_upi.trim().parse().unwrap_or(0.0)),
+                        card_amount: dec(self.pos_tender_card.trim().parse().unwrap_or(0.0)),
+                        credit_note_amount: dec(self.pos_tender_credit.trim().parse().unwrap_or(0.0)),
                     };
                     ui.horizontal(|ui| {
                         if ui.small_button("Exact Cash").clicked() {
@@ -8558,7 +10158,7 @@ impl TCraftApp {
                             self.pos_tender_credit = "0".into();
                         }
                     });
-                    let change_preview = (tender.total_tendered() - totals.grand_total).max(0.0);
+                    let change_preview = (tender.total_tendered() - totals.grand_total).max(Decimal::ZERO);
                     ui.label(format!(
                         "Tendered: ₹ {:.2}  |  Change Due: ₹ {:.2}",
                         tender.total_tendered(),

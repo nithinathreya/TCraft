@@ -21,6 +21,7 @@ mod lan_sync;
 mod logistics;
 mod mcp;
 mod models;
+mod openfoodfacts_lookup;
 mod pdf_export;
 mod pdf_import;
 mod pos;
@@ -35,9 +36,13 @@ mod whatsapp_share;
 mod xml_exchange;
 
 #[cfg(test)]
+mod erp_unit_suite;
+#[cfg(test)]
 mod ind_as_verification;
 #[cfg(test)]
 mod test_md_suite;
+#[cfg(test)]
+mod ui_pipeline_tests;
 
 use crate::accounting::compute_financials;
 use crate::audit::{export_audit_working_papers_pdf, run_indian_audit, AuditPeriodKind};
@@ -47,7 +52,7 @@ use crate::brs::{
 };
 use crate::excel_export::{export_audit_to_excel, export_invoices_to_excel};
 use crate::gst::{compute_gstr1, compute_gstr3b, validate_gstin};
-use crate::models::{BankAccount, BankAccountType, Employee, InvoiceTemplate, VoucherType};
+use crate::models::{dec, BankAccount, BankAccountType, Decimal, Employee, InvoiceTemplate, VoucherType};
 use crate::pdf_export::export_invoice_pdf;
 use crate::pdf_import::{convert_parsed_invoice_to_journal, parse_pdf_invoice_file};
 use crate::sample_data::{create_blank_company, create_default_workspace, load_workspace};
@@ -169,7 +174,7 @@ fn run_self_test(out_path: &PathBuf) -> Result<(), String> {
         upi_merchant_name: "Shree Ganesh".into(),
         is_default: false,
         cheque_printing_enabled: true,
-        opening_balance: 50_000.0,
+        opening_balance: dec(50_000.0),
         portal_url: "https://retail.onlinesbi.sbi".into(),
         cheque_books: Vec::new(),
     };
@@ -212,7 +217,7 @@ fn run_self_test(out_path: &PathBuf) -> Result<(), String> {
         && qr_ok
         && gstin_ok
         && gstr1.b2b_count >= 1
-        && gstr3b.outward_taxable > 0.0
+        && gstr3b.outward_taxable > Decimal::ZERO
         && pdf_ok;
 
     // Test Employee addition, PDF invoice import -> Journal, and Date-range Excel export
@@ -226,13 +231,13 @@ fn run_self_test(out_path: &PathBuf) -> Result<(), String> {
         esi_number: String::new(),
         bank_account: "SBI-998877".into(),
         ifsc_code: "SBIN0000300".into(),
-        monthly_basic: 40_000.0,
-        hra: 16_000.0,
-        conveyance: 2_000.0,
+        monthly_basic: dec(40_000.0),
+        hra: dec(16_000.0),
+        conveyance: dec(2_000.0),
         pf_applicable: true,
         esi_applicable: false,
         pt_applicable: true,
-        tds_monthly: 1_000.0,
+        tds_monthly: dec(1_000.0),
     });
     let emp_ok = app.active_company().employees.len() >= 2;
 
@@ -316,20 +321,48 @@ fn run_self_test(out_path: &PathBuf) -> Result<(), String> {
         ),
     });
 
-    // Core step: "hud" (render UI frame and verify financial HUD & shapes)
+    // Core step: "hud" (render UI frame and verify every Screen & ThemePreset Light/Dark)
     let fin = compute_financials(app.active_company(), false);
-    let fin_ok = (fin.total_closing_dr - fin.total_closing_cr).abs() < 1.0 && fin.sales_total > 0.0;
-    app.navigate(Screen::Gateway);
+    let fin_ok = (fin.total_closing_dr - fin.total_closing_cr).abs() < Decimal::ONE && fin.sales_total > Decimal::ZERO;
     let egui_ctx = egui::Context::default();
+    let mut screens_rendered = 0usize;
+    for &screen in Screen::all() {
+        app.navigate(screen);
+        let out = egui_ctx.run(Default::default(), |ctx| {
+            app.show(ctx);
+        });
+        if !out.shapes.is_empty() {
+            screens_rendered += 1;
+        }
+    }
+    let mut themes_rendered = 0usize;
+    app.navigate(Screen::Gateway);
+    for &preset in crate::theme_engine::ThemePreset::all() {
+        for dark in [false, true] {
+            app.ws.theme.preset = preset;
+            app.ws.theme.dark_mode = dark;
+            let out = egui_ctx.run(Default::default(), |ctx| {
+                app.show(ctx);
+            });
+            if !out.shapes.is_empty() {
+                themes_rendered += 1;
+            }
+        }
+    }
     let full_output = egui_ctx.run(Default::default(), |ctx| {
         app.show(ctx);
     });
-    let hud_drawn = !full_output.shapes.is_empty();
+    let hud_drawn = screens_rendered == Screen::all().len()
+        && themes_rendered == crate::theme_engine::ThemePreset::all().len() * 2;
     steps.push(SelfTestStep {
         step: "hud".into(),
         passed: fin_ok && hud_drawn,
         detail: format!(
-            "Rendered {} UI primitives; Trial Balance Dr={:.2} Cr={:.2}, Net Profit={:.2}",
+            "Rendered all {}/{} screens & {}/{} theme modes ({} shapes); Trial Balance Dr={:.2} Cr={:.2}, Net Profit={:.2}",
+            screens_rendered,
+            Screen::all().len(),
+            themes_rendered,
+            crate::theme_engine::ThemePreset::all().len() * 2,
             full_output.shapes.len(),
             fin.total_closing_dr,
             fin.total_closing_cr,

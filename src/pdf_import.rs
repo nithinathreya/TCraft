@@ -144,10 +144,10 @@ pub fn parse_invoice_text(text: &str) -> ParsedPdfInvoice {
     }
 
     if grand_total == 0.0 {
-        grand_total = round2(taxable + cgst + sgst + igst);
+        grand_total = crate::models::dec_to_f64(round2(crate::models::dec(taxable + cgst + sgst + igst)));
     }
     if taxable == 0.0 && grand_total > 0.0 {
-        taxable = round2(grand_total - cgst - sgst - igst);
+        taxable = crate::models::dec_to_f64(round2(crate::models::dec(grand_total - cgst - sgst - igst)));
     }
 
     ParsedPdfInvoice {
@@ -156,11 +156,11 @@ pub fn parse_invoice_text(text: &str) -> ParsedPdfInvoice {
         party_name,
         party_gstin,
         place_of_supply_code: pos_code,
-        taxable_value: round2(taxable),
-        cgst: round2(cgst),
-        sgst: round2(sgst),
-        igst: round2(igst),
-        grand_total: round2(grand_total),
+        taxable_value: crate::models::dec_to_f64(round2(crate::models::dec(taxable))),
+        cgst: crate::models::dec_to_f64(round2(crate::models::dec(cgst))),
+        sgst: crate::models::dec_to_f64(round2(crate::models::dec(sgst))),
+        igst: crate::models::dec_to_f64(round2(crate::models::dec(igst))),
+        grand_total: crate::models::dec_to_f64(round2(crate::models::dec(grand_total))),
         raw_text_preview: lines.iter().take(12).copied().collect::<Vec<_>>().join(" | "),
     }
 }
@@ -205,7 +205,7 @@ pub fn convert_parsed_invoice_to_journal(
             id: lid.clone(),
             name: parsed.party_name.clone(),
             group: group.into(),
-            opening_balance: 0.0,
+            opening_balance: crate::models::Decimal::ZERO,
             opening_drcr: if as_purchase_expense { DrCr::Cr } else { DrCr::Dr },
             gstin: parsed.party_gstin.clone(),
             state: state_name_from_code(&parsed.place_of_supply_code).into(),
@@ -214,8 +214,8 @@ pub fn convert_parsed_invoice_to_journal(
             address: String::new(),
             phone: String::new(),
             email: String::new(),
-            credit_limit: 0.0,
-            gst_rate: 0.0,
+            credit_limit: crate::models::Decimal::ZERO,
+            gst_rate: crate::models::Decimal::ZERO,
             is_bank_ledger: false,
             maintain_bill_by_bill: false,
             default_credit_days: 0,
@@ -243,53 +243,58 @@ pub fn convert_parsed_invoice_to_journal(
     let exp_drcr = if as_purchase_expense { DrCr::Dr } else { DrCr::Cr };
     let party_drcr = if as_purchase_expense { DrCr::Cr } else { DrCr::Dr };
 
-    let mut posted_sum = 0.0;
-    if parsed.taxable_value > 0.0 {
+    let mut posted_sum = crate::models::Decimal::ZERO;
+    let p_taxable = crate::models::dec(parsed.taxable_value);
+    let p_cgst = crate::models::dec(parsed.cgst);
+    let p_sgst = crate::models::dec(parsed.sgst);
+    let p_igst = crate::models::dec(parsed.igst);
+    let p_grand = crate::models::dec(parsed.grand_total);
+    if p_taxable > crate::models::Decimal::ZERO {
         entries.push(VoucherLedgerEntry {
             ledger_id: base_ledger_id,
             drcr: exp_drcr,
-            amount: parsed.taxable_value,
+            amount: p_taxable,
             cost_centre: String::new(),
         });
-        posted_sum = round2(posted_sum + parsed.taxable_value);
+        posted_sum = round2(posted_sum + p_taxable);
     }
-    if parsed.cgst > 0.0 {
+    if p_cgst > crate::models::Decimal::ZERO {
         if let Some(l) = company.ledgers.iter().find(|l| l.name == "CGST") {
             entries.push(VoucherLedgerEntry {
                 ledger_id: l.id.clone(),
                 drcr: exp_drcr,
-                amount: parsed.cgst,
+                amount: p_cgst,
                 cost_centre: String::new(),
             });
-            posted_sum = round2(posted_sum + parsed.cgst);
+            posted_sum = round2(posted_sum + p_cgst);
         }
     }
-    if parsed.sgst > 0.0 {
+    if p_sgst > crate::models::Decimal::ZERO {
         if let Some(l) = company.ledgers.iter().find(|l| l.name == "SGST") {
             entries.push(VoucherLedgerEntry {
                 ledger_id: l.id.clone(),
                 drcr: exp_drcr,
-                amount: parsed.sgst,
+                amount: p_sgst,
                 cost_centre: String::new(),
             });
-            posted_sum = round2(posted_sum + parsed.sgst);
+            posted_sum = round2(posted_sum + p_sgst);
         }
     }
-    if parsed.igst > 0.0 {
+    if p_igst > crate::models::Decimal::ZERO {
         if let Some(l) = company.ledgers.iter().find(|l| l.name == "IGST") {
             entries.push(VoucherLedgerEntry {
                 ledger_id: l.id.clone(),
                 drcr: exp_drcr,
-                amount: parsed.igst,
+                amount: p_igst,
                 cost_centre: String::new(),
             });
-            posted_sum = round2(posted_sum + parsed.igst);
+            posted_sum = round2(posted_sum + p_igst);
         }
     }
-    let party_amount = if posted_sum > 0.0 {
+    let party_amount = if posted_sum > crate::models::Decimal::ZERO {
         posted_sum
     } else {
-        parsed.grand_total
+        p_grand
     };
     entries.push(VoucherLedgerEntry {
         ledger_id: party_id.clone(),
@@ -316,12 +321,12 @@ pub fn convert_parsed_invoice_to_journal(
         is_cancelled: false,
         entries,
         items: Vec::new(),
-        total_taxable: parsed.taxable_value,
-        total_cgst: parsed.cgst,
-        total_sgst: parsed.sgst,
-        total_igst: parsed.igst,
-        total_cess: 0.0,
-        grand_total: parsed.grand_total,
+        total_taxable: p_taxable,
+        total_cgst: p_cgst,
+        total_sgst: p_sgst,
+        total_igst: p_igst,
+        total_cess: crate::models::Decimal::ZERO,
+        grand_total: p_grand,
         narration: format!(
             "Journal entry imported from PDF Invoice {} ({})",
             parsed.invoice_number, parsed.party_name
@@ -336,6 +341,7 @@ pub fn convert_parsed_invoice_to_journal(
         bank_ref: String::new(),
         bill_allocations: Vec::new(),
         bank_tx_type: crate::models::BankTransactionType::Cheque,
-        round_off: 0.0,
+        round_off: crate::models::Decimal::ZERO,
+        ..Default::default()
     }
 }

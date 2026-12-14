@@ -45,13 +45,13 @@ pub fn build_whatsapp_invoice_text(company: &Company, voucher: &Voucher) -> Stri
         format!("Party: {}", party_name),
         format!("Taxable Amount: ₹ {:.2}", voucher.total_taxable),
     ];
-    if voucher.total_cgst > 0.0 || voucher.total_sgst > 0.0 {
+    if voucher.total_cgst > crate::models::Decimal::ZERO || voucher.total_sgst > crate::models::Decimal::ZERO {
         lines.push(format!(
             "CGST: ₹ {:.2} | SGST: ₹ {:.2}",
             voucher.total_cgst, voucher.total_sgst
         ));
     }
-    if voucher.total_igst > 0.0 {
+    if voucher.total_igst > crate::models::Decimal::ZERO {
         lines.push(format!("IGST: ₹ {:.2}", voucher.total_igst));
     }
     lines.push(format!("*Grand Total: ₹ {:.2}*", voucher.grand_total));
@@ -310,7 +310,7 @@ pub fn send_whatsapp_cloud_pdf(
     })
 }
 
-/// Copies a generated PDF file reference to the OS clipboard (macOS) so `Cmd+V` pastes the PDF file directly into WhatsApp.
+/// Copies a generated PDF file reference to the OS clipboard so `Cmd+V` / `Ctrl+V` pastes the PDF file directly into WhatsApp.
 pub fn copy_pdf_file_to_clipboard(pdf_path: &std::path::Path) -> bool {
     let Ok(canon) = std::fs::canonicalize(pdf_path) else {
         return false;
@@ -328,11 +328,25 @@ pub fn copy_pdf_file_to_clipboard(pdf_path: &std::path::Path) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
+        // Use Cocoa NSPasteboard via JXA so WhatsApp Desktop / Web receives a proper public.file-url pasteboard item.
+        if let Ok(out) = std::process::Command::new("/usr/bin/osascript")
+            .arg("-l")
+            .arg("JavaScript")
+            .arg("-e")
+            .arg("ObjC.import('AppKit'); function run(argv) { var pb = $.NSPasteboard.generalPasteboard; pb.clearContents(); var url = $.NSURL.fileURLWithPath(argv[0]); return pb.writeObjects($([url])) ? '1' : '0'; }")
+            .arg(canon.as_os_str())
+            .output()
+        {
+            if out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "1" {
+                return true;
+            }
+        }
+        // Fallback: AppleScript «class furl» coercion
         if let Ok(status) = std::process::Command::new("/usr/bin/osascript")
             .arg("-e")
             .arg("on run argv")
             .arg("-e")
-            .arg("set the clipboard to POSIX file (item 1 of argv)")
+            .arg("set the clipboard to (POSIX file (item 1 of argv)) as «class furl»")
             .arg("-e")
             .arg("end run")
             .arg(canon.as_os_str())
@@ -341,7 +355,118 @@ pub fn copy_pdf_file_to_clipboard(pdf_path: &std::path::Path) -> bool {
             return status.success();
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.arg("-NoProfile")
+            .arg("-Command")
+            .arg("Set-Clipboard -Path $args[0]")
+            .arg(canon.as_os_str());
+        if let Ok(status) = cmd.status() {
+            return status.success();
+        }
+    }
     false
+}
+
+/// Reveals a generated PDF file in the OS file manager (Finder / Explorer / xdg-open) as a drag-and-drop fallback.
+pub fn reveal_pdf_in_file_manager(pdf_path: &std::path::Path) -> bool {
+    let Ok(canon) = std::fs::canonicalize(pdf_path) else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(st) = std::process::Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(&canon)
+            .status()
+        {
+            return st.success();
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(st) = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", canon.display()))
+            .status()
+        {
+            return st.success();
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(parent) = canon.parent() {
+            if let Ok(st) = std::process::Command::new("xdg-open")
+                .arg(parent)
+                .status()
+            {
+                return st.success();
+            }
+        }
+    }
+    false
+}
+
+/// Waits briefly for WhatsApp Desktop on macOS to open the target chat and pastes the PDF from the clipboard (`Cmd+V`).
+pub fn attach_pdf_to_whatsapp_desktop(pdf_path: &std::path::Path) -> Result<(), String> {
+    if !copy_pdf_file_to_clipboard(pdf_path) {
+        return Err("Could not copy PDF file to clipboard".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Wait up to ~3.5s for WhatsApp Desktop to launch / come to the foreground
+        let mut frontmost = false;
+        for _ in 0..14 {
+            std::thread::sleep(Duration::from_millis(250));
+            if let Ok(out) = std::process::Command::new("/usr/bin/osascript")
+                .arg("-e")
+                .arg("tell application \"System Events\" to get name of first application process whose frontmost is true")
+                .output()
+            {
+                if out.status.success() {
+                    let name = String::from_utf8_lossy(&out.stdout);
+                    if name.trim().eq_ignore_ascii_case("WhatsApp") {
+                        frontmost = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !frontmost {
+            let _ = std::process::Command::new("/usr/bin/osascript")
+                .arg("-e")
+                .arg("tell application \"WhatsApp\" to activate")
+                .status();
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        // Allow the whatsapp:// deep link to finish opening the chat and focusing the compose box
+        std::thread::sleep(Duration::from_millis(750));
+
+        let paste_out = std::process::Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg("tell application \"WhatsApp\" to activate")
+            .arg("-e")
+            .arg("delay 0.2")
+            .arg("-e")
+            .arg("tell application \"System Events\" to tell process \"WhatsApp\" to keystroke \"v\" using command down")
+            .output()
+            .map_err(|e| format!("Failed to run osascript: {}", e))?;
+
+        if paste_out.status.success() {
+            return Ok(());
+        } else {
+            let err = String::from_utf8_lossy(&paste_out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                "Auto-paste blocked (Accessibility permission required)".into()
+            } else {
+                err
+            });
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Auto-paste is only supported on macOS".into())
+    }
 }
 
 #[cfg(test)]
@@ -359,5 +484,11 @@ mod tests {
         assert!(txt.contains("Grand Total"));
         let url = build_whatsapp_wa_me_url("9876543210", "+91", &txt);
         assert!(url.starts_with("https://wa.me/919876543210?text="));
+    }
+
+    #[test]
+    fn test_copy_pdf_rejects_missing_and_non_pdf() {
+        assert!(!copy_pdf_file_to_clipboard(std::path::Path::new("/nonexistent/path/invoice.pdf")));
+        assert!(!copy_pdf_file_to_clipboard(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml").as_path()));
     }
 }

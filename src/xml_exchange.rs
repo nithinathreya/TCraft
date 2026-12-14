@@ -171,7 +171,7 @@ pub fn import_ledgers_from_xml(company: &mut Company, xml_content: &str) -> Resu
             id: format!("l_xml_{}_{}", chrono::Utc::now().timestamp_millis(), imported),
             name,
             group: matched_group,
-            opening_balance,
+            opening_balance: crate::models::dec(opening_balance),
             opening_drcr,
             gstin,
             state,
@@ -180,8 +180,8 @@ pub fn import_ledgers_from_xml(company: &mut Company, xml_content: &str) -> Resu
             address: String::new(),
             phone: String::new(),
             email: String::new(),
-            credit_limit: 0.0,
-            gst_rate: 0.0,
+            credit_limit: crate::models::Decimal::ZERO,
+            gst_rate: crate::models::Decimal::ZERO,
             is_bank_ledger: is_bank,
             maintain_bill_by_bill,
             default_credit_days: if maintain_bill_by_bill { 30 } else { 0 },
@@ -204,7 +204,7 @@ mod tests {
             id: "l1".into(),
             name: "Alpha & Beta Traders".into(),
             group: "Sundry Debtors".into(),
-            opening_balance: 15000.0,
+            opening_balance: crate::models::dec(15000.0),
             opening_drcr: DrCr::Dr,
             gstin: "29AABCA1234F1Z1".into(),
             state: "Karnataka".into(),
@@ -213,8 +213,8 @@ mod tests {
             address: String::new(),
             phone: String::new(),
             email: String::new(),
-            credit_limit: 0.0,
-            gst_rate: 0.0,
+            credit_limit: crate::models::Decimal::ZERO,
+            gst_rate: crate::models::Decimal::ZERO,
             is_bank_ledger: false,
             maintain_bill_by_bill: true,
             default_credit_days: 30,
@@ -232,7 +232,7 @@ mod tests {
         let count = import_ledgers_from_xml(&mut comp2, &xml).unwrap();
         assert!(count >= 1);
         let imported = comp2.ledgers.iter().find(|l| l.name == "Alpha & Beta Traders").unwrap();
-        assert_eq!(imported.opening_balance, 15000.0);
+        assert_eq!(imported.opening_balance, crate::models::dec(15000.0));
         assert_eq!(imported.opening_drcr, DrCr::Dr);
         assert!(imported.maintain_bill_by_bill);
     }

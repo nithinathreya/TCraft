@@ -1,0 +1,11 @@
+[package]
+name = "tcraft-acct-parity"
+version = "0.0.9-alpha"
+edition = "2021"
+description = "Pure Decimal accounting, inventory valuation, GST, banking, payroll statutory, and audit parity engines for TCraft"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+rust_decimal = { version = "1", features = ["serde-with-float", "maths"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

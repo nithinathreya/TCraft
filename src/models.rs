@@ -1,4 +1,16 @@
+pub use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
+pub use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
+
+#[inline]
+pub fn dec(v: f64) -> Decimal {
+    Decimal::from_f64(v).unwrap_or(Decimal::ZERO)
+}
+
+#[inline]
+pub fn dec_to_f64(v: Decimal) -> f64 {
+    v.to_f64().unwrap_or(0.0)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShortcutBinding {
@@ -51,6 +63,16 @@ pub fn default_shortcuts() -> Vec<ShortcutBinding> {
         ShortcutBinding { action_id: "help".into(), label: "Help & Ind AS Guide".into(), modifier: "None".into(), key: "F1".into() },
         ShortcutBinding { action_id: "cancel_voucher".into(), label: "Cancel Voucher".into(), modifier: "Alt".into(), key: "X".into() },
         ShortcutBinding { action_id: "shut_company".into(), label: "Shut / Lock Company".into(), modifier: "Ctrl".into(), key: "F3".into() },
+        ShortcutBinding { action_id: "toggle_chatter".into(), label: "ERP: Toggle Chatter Drawer".into(), modifier: "Ctrl+Shift".into(), key: "C".into() },
+        ShortcutBinding { action_id: "erp_partners".into(), label: "ERP: Unified Partner Directory".into(), modifier: "Ctrl+Shift".into(), key: "P".into() },
+        ShortcutBinding { action_id: "erp_pickings".into(), label: "ERP: Transfer Pickings".into(), modifier: "Ctrl+Shift".into(), key: "I".into() },
+        ShortcutBinding { action_id: "erp_purchase_rfqs".into(), label: "ERP: Purchase RFQs".into(), modifier: "Ctrl+Shift".into(), key: "R".into() },
+        ShortcutBinding { action_id: "erp_crm".into(), label: "ERP: CRM Pipeline".into(), modifier: "Ctrl+Shift".into(), key: "L".into() },
+        ShortcutBinding { action_id: "erp_sales_quotes".into(), label: "ERP: Sales Quotations".into(), modifier: "Ctrl+Shift".into(), key: "Q".into() },
+        ShortcutBinding { action_id: "erp_mo".into(), label: "ERP: Manufacturing Orders".into(), modifier: "Ctrl+Shift".into(), key: "M".into() },
+        ShortcutBinding { action_id: "erp_time_off".into(), label: "ERP: HR / Time Off Calendar".into(), modifier: "Ctrl+Shift".into(), key: "H".into() },
+        ShortcutBinding { action_id: "erp_projects".into(), label: "ERP: Project Kanban".into(), modifier: "Ctrl+Shift".into(), key: "K".into() },
+        ShortcutBinding { action_id: "erp_marketing".into(), label: "ERP: Email & SMS Marketing".into(), modifier: "Ctrl+Shift".into(), key: "E".into() },
     ]
 }
 
@@ -166,6 +188,12 @@ pub struct WorkspaceData {
     pub saved_views: Vec<SavedReportView>,
     #[serde(default)]
     pub voucher_more_details: std::collections::HashMap<String, VoucherMoreDetails>,
+    #[serde(default)]
+    pub notifications: Vec<tcraft_acct_parity::AppNotification>,
+    #[serde(default)]
+    pub backup_schedules: Vec<tcraft_acct_parity::BackupScheduleSpec>,
+    #[serde(default)]
+    pub backup_history: Vec<tcraft_acct_parity::BackupRecordEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,7 +251,7 @@ pub struct Company {
     #[serde(default)]
     pub stock_batches: Vec<StockBatch>,
     #[serde(default)]
-    pub reorder_levels: std::collections::HashMap<String, f64>,
+    pub reorder_levels: std::collections::HashMap<String, Decimal>,
     #[serde(default)]
     pub attendance: Vec<AttendanceRecord>,
     #[serde(default)]
@@ -236,6 +264,229 @@ pub struct Company {
     pub lorry_receipts: Vec<LorryReceipt>,
     #[serde(default)]
     pub trips: Vec<TripDispatch>,
+    #[serde(default)]
+    pub model_permissions: Vec<tcraft_core::ModelPermission>,
+    #[serde(default)]
+    pub record_rules: Vec<tcraft_core::RecordRule>,
+    #[serde(default)]
+    pub sequences: Vec<tcraft_core::DocumentSequence>,
+    #[serde(default)]
+    pub cron_jobs: Vec<tcraft_core::CronJob>,
+    #[serde(default)]
+    pub attachments: Vec<tcraft_core::Attachment>,
+    #[serde(default)]
+    pub chatter_messages: Vec<tcraft_core::ChatterMessage>,
+    #[serde(default)]
+    pub scheduled_activities: Vec<tcraft_core::ScheduledActivity>,
+    #[serde(default)]
+    pub email_templates: Vec<tcraft_core::EmailTemplate>,
+    #[serde(default)]
+    pub partners: Vec<tcraft_core::Partner>,
+    #[serde(default)]
+    pub product_templates: Vec<tcraft_core::ProductTemplate>,
+    #[serde(default)]
+    pub product_variants: Vec<tcraft_core::ProductVariant>,
+    #[serde(default)]
+    pub uom_categories: Vec<tcraft_core::UomCategory>,
+    #[serde(default)]
+    pub uom_conversions: Vec<tcraft_core::UomConversion>,
+    #[serde(default)]
+    pub product_packagings: Vec<tcraft_core::ProductPackaging>,
+    // Phase 1: Finance, Accounting & India GST Gaps
+    #[serde(default)]
+    pub lock_date_all: Option<String>,
+    #[serde(default)]
+    pub lock_date_tax: Option<String>,
+    #[serde(default)]
+    pub lock_date_adviser: Option<String>,
+    #[serde(default)]
+    pub fiscal_positions: Vec<tcraft_accounting::FiscalPosition>,
+    #[serde(default)]
+    pub cash_basis_tax_entries: Vec<tcraft_accounting::CashBasisTaxEntry>,
+    #[serde(default)]
+    pub payment_terms: Vec<tcraft_accounting::PaymentTerm>,
+    #[serde(default)]
+    pub followup_levels: Vec<tcraft_accounting::FollowupLevel>,
+    #[serde(default)]
+    pub payment_batches: Vec<tcraft_accounting::PaymentBatch>,
+    #[serde(default)]
+    pub analytic_plans: Vec<tcraft_accounting::AnalyticPlan>,
+    #[serde(default)]
+    pub analytic_accounts: Vec<tcraft_accounting::AnalyticAccount>,
+    #[serde(default)]
+    pub analytic_distribution_models: Vec<tcraft_accounting::AnalyticDistributionModel>,
+    #[serde(default)]
+    pub reconciliation_models: Vec<tcraft_accounting::ReconciliationModel>,
+    #[serde(default)]
+    pub fixed_assets: Vec<tcraft_accounting::FixedAsset>,
+    #[serde(default)]
+    pub deferred_schedules: Vec<tcraft_accounting::DeferredSchedule>,
+    #[serde(default)]
+    pub loan_records: Vec<tcraft_accounting::LoanRecord>,
+    #[serde(default)]
+    pub gsp_config: tcraft_accounting::GspConfig,
+    #[serde(default)]
+    pub gstr2b_records: Vec<tcraft_accounting::Gstr2bRecord>,
+    #[serde(default)]
+    pub bills_of_entry: Vec<tcraft_accounting::BillOfEntry>,
+    // Phase 2 — Inventory & Warehouse Gaps (`tcraft-inventory`)
+    #[serde(default)]
+    pub stock_locations: Vec<tcraft_inventory::StockLocation>,
+    #[serde(default)]
+    pub warehouses: Vec<tcraft_inventory::Warehouse>,
+    #[serde(default)]
+    pub stock_routes: Vec<tcraft_inventory::StockRoute>,
+    #[serde(default)]
+    pub stock_rules: Vec<tcraft_inventory::StockRule>,
+    #[serde(default)]
+    pub putaway_rules: Vec<tcraft_inventory::PutawayRule>,
+    #[serde(default)]
+    pub stock_quants: Vec<tcraft_inventory::StockQuant>,
+    #[serde(default)]
+    pub stock_pickings: Vec<tcraft_inventory::StockPicking>,
+    #[serde(default)]
+    pub stock_lots: Vec<tcraft_inventory::StockLotSerial>,
+    #[serde(default)]
+    pub stock_packages: Vec<tcraft_inventory::StockPackage>,
+    #[serde(default)]
+    pub stock_valuation_layers: Vec<tcraft_inventory::StockValuationLayer>,
+    #[serde(default)]
+    pub landed_costs: Vec<tcraft_inventory::LandedCost>,
+    #[serde(default)]
+    pub reordering_rules: Vec<tcraft_inventory::ReorderingRule>,
+    #[serde(default)]
+    pub scrap_orders: Vec<tcraft_inventory::ScrapOrder>,
+    #[serde(default)]
+    pub batch_pickings: Vec<tcraft_inventory::BatchPicking>,
+    #[serde(default)]
+    pub default_costing_method: tcraft_inventory::CostingMethod,
+    // Phase 4 — CRM, Sales, Loyalty & POS Gaps
+    #[serde(default)]
+    pub crm_stages: Vec<tcraft_crm::CrmStage>,
+    #[serde(default)]
+    pub sales_teams: Vec<tcraft_crm::SalesTeam>,
+    #[serde(default)]
+    pub crm_leads: Vec<tcraft_crm::CrmLead>,
+    #[serde(default)]
+    pub crm_assignment_rules: Vec<tcraft_crm::LeadAssignmentRule>,
+    #[serde(default)]
+    pub pricelists: Vec<tcraft_sales::Pricelist>,
+    #[serde(default)]
+    pub quotation_templates: Vec<tcraft_sales::QuotationTemplate>,
+    #[serde(default)]
+    pub sales_orders: Vec<tcraft_sales::SalesOrder>,
+    #[serde(default)]
+    pub loyalty_programs: Vec<tcraft_sales::LoyaltyProgram>,
+    #[serde(default)]
+    pub subscription_plans: Vec<tcraft_sales::SubscriptionPlan>,
+    #[serde(default)]
+    pub rental_orders: Vec<tcraft_sales::RentalOrder>,
+    #[serde(default)]
+    pub pos_offline_queue: Vec<tcraft_pos::PosOfflineOrder>,
+    #[serde(default)]
+    pub pos_floors: Vec<tcraft_pos::FloorPlan>,
+    #[serde(default)]
+    pub pos_kots: Vec<tcraft_pos::KitchenOrderTicket>,
+    // Phase 5 — Manufacturing, Maintenance & Repairs (`tcraft-mrp`)
+    #[serde(default)]
+    pub boms: Vec<tcraft_mrp::BillOfMaterial>,
+    #[serde(default)]
+    pub work_centers: Vec<tcraft_mrp::WorkCenter>,
+    #[serde(default)]
+    pub work_orders: Vec<tcraft_mrp::WorkOrder>,
+    #[serde(default)]
+    pub manufacturing_orders: Vec<tcraft_mrp::ManufacturingOrder>,
+    #[serde(default)]
+    pub unbuild_orders: Vec<tcraft_mrp::UnbuildOrder>,
+    #[serde(default)]
+    pub mps_cells: Vec<tcraft_mrp::MpsGridCell>,
+    #[serde(default)]
+    pub quality_checks: Vec<tcraft_mrp::QualityCheck>,
+    #[serde(default)]
+    pub eco_orders: Vec<tcraft_mrp::EngineeringChangeOrder>,
+    #[serde(default)]
+    pub equipment_list: Vec<tcraft_mrp::Equipment>,
+    #[serde(default)]
+    pub maintenance_requests: Vec<tcraft_mrp::MaintenanceRequest>,
+    #[serde(default)]
+    pub repair_orders: Vec<tcraft_mrp::RepairOrder>,
+    // Phase 3 — Procurement & Purchasing (`tcraft-purchase`)
+    #[serde(default)]
+    pub vendor_pricelists: Vec<tcraft_purchase::VendorPricelist>,
+    #[serde(default)]
+    pub purchase_orders: Vec<tcraft_purchase::PurchaseOrder>,
+    #[serde(default)]
+    pub purchase_agreements: Vec<tcraft_purchase::PurchaseAgreement>,
+    // Phase 6 — Human Resources & Workforce Gaps (`tcraft-hr`)
+    #[serde(default)]
+    pub hr_departments: Vec<tcraft_hr::HrDepartment>,
+    #[serde(default)]
+    pub hr_employees: Vec<tcraft_hr::HrEmployeeProfile>,
+    #[serde(default)]
+    pub job_openings: Vec<tcraft_hr::JobOpening>,
+    #[serde(default)]
+    pub applicants: Vec<tcraft_hr::Applicant>,
+    #[serde(default)]
+    pub leave_types: Vec<tcraft_hr::LeaveType>,
+    #[serde(default)]
+    pub leave_allocations: Vec<tcraft_hr::LeaveAllocation>,
+    #[serde(default)]
+    pub leave_requests: Vec<tcraft_hr::LeaveRequest>,
+    #[serde(default)]
+    pub public_holidays: Vec<tcraft_hr::PublicHoliday>,
+    #[serde(default)]
+    pub attendance_punches: Vec<tcraft_hr::AttendancePunch>,
+    #[serde(default)]
+    pub expense_claims: Vec<tcraft_hr::ExpenseClaim>,
+    #[serde(default)]
+    pub vehicle_contracts: Vec<tcraft_hr::VehicleContract>,
+    #[serde(default)]
+    pub salary_rules: Vec<tcraft_hr::SalaryRule>,
+    #[serde(default)]
+    pub hr_payslips: Vec<tcraft_hr::Payslip>,
+    // Phase 7 — Projects, Services & Productivity (`tcraft-projects`)
+    #[serde(default)]
+    pub projects: Vec<tcraft_projects::Project>,
+    #[serde(default)]
+    pub project_tasks: Vec<tcraft_projects::ProjectTask>,
+    #[serde(default)]
+    pub timesheet_entries: Vec<tcraft_projects::TimesheetEntry>,
+    #[serde(default)]
+    pub calendar_events: Vec<tcraft_projects::CalendarEvent>,
+    #[serde(default)]
+    pub todo_items: Vec<tcraft_projects::TodoItem>,
+    #[serde(default)]
+    pub helpdesk_tickets: Vec<tcraft_projects::HelpdeskTicket>,
+    #[serde(default)]
+    pub field_service_orders: Vec<tcraft_projects::FieldServiceOrder>,
+    #[serde(default)]
+    pub signed_documents: Vec<tcraft_projects::SignedDocumentRecord>,
+    // Phase 8 — Email & SMS Marketing (`tcraft-marketing`)
+    #[serde(default)]
+    pub mailing_contacts: Vec<tcraft_marketing::MailingContact>,
+    #[serde(default)]
+    pub mailing_lists: Vec<tcraft_marketing::MailingList>,
+    #[serde(default)]
+    pub email_campaigns: Vec<tcraft_marketing::EmailCampaign>,
+    #[serde(default)]
+    pub sms_campaigns: Vec<tcraft_marketing::SmsCampaign>,
+    #[serde(default)]
+    pub smtp_config: tcraft_marketing::SmtpConfig,
+    // Hierarchical Parts, Serialized Stock, Builds & Orders (`tcraft-tcinventory`)
+    #[serde(default)]
+    pub tcinventory: tcraft_tcinventory::TcInventoryWorkspace,
+    // Hierarchical Projects, Gantt/CPM, Costing & Agile (`tcraft-tcproject`)
+    #[serde(default)]
+    pub tcproject: tcraft_tcproject::TcProjectWorkspace,
+    // Accounting / Statutory Parity Collections (`tcraft-acct-parity`)
+    #[serde(default)]
+    pub voucher_classes: Vec<tcraft_acct_parity::VoucherClass>,
+    #[serde(default)]
+    pub erp_scenarios: Vec<tcraft_acct_parity::ErpScenario>,
+    #[serde(default)]
+    pub pay_heads: Vec<tcraft_acct_parity::PayHead>,
+    #[serde(default)]
+    pub cheque_print_configs: Vec<tcraft_acct_parity::ChequePrintConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -244,7 +495,7 @@ pub struct BudgetEntry {
     pub name: String,
     pub target_ledger_or_group: String,
     pub period: String,
-    pub budgeted_amount: f64,
+    pub budgeted_amount: Decimal,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,9 +506,9 @@ pub struct TdsTcsEntry {
     pub pan: String,
     pub section: String,
     pub nature: String,
-    pub gross_amount: f64,
-    pub rate_pct: f64,
-    pub tax_amount: f64,
+    pub gross_amount: Decimal,
+    pub rate_pct: Decimal,
+    pub tax_amount: Decimal,
     pub is_tcs: bool,
     pub settled: bool,
 }
@@ -268,7 +519,7 @@ pub struct StockBatch {
     pub stock_item_id: String,
     pub batch_no: String,
     pub godown: String,
-    pub qty: f64,
+    pub qty: Decimal,
     pub mfg_date: String,
     pub expiry_date: String,
 }
@@ -278,9 +529,9 @@ pub struct AttendanceRecord {
     pub id: String,
     pub employee_id: String,
     pub month: String, // YYYY-MM
-    pub days_present: f64,
-    pub overtime_hours: f64,
-    pub advance_recovery: f64,
+    pub days_present: Decimal,
+    pub overtime_hours: Decimal,
+    pub advance_recovery: Decimal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,7 +592,7 @@ pub struct VehicleMaster {
     pub owner_name: String,
     pub driver_name: String,
     pub driver_phone: String,
-    pub capacity_tons: f64,
+    pub capacity_tons: Decimal,
     pub is_owned: bool,
 }
 
@@ -390,12 +641,12 @@ pub struct LorryReceipt {
     pub to_station: String,
     pub packages: u32,
     pub goods_desc: String,
-    pub actual_weight: f64,
-    pub charged_weight: f64,
-    pub freight_amount: f64,
-    pub hamali_loading: f64,
-    pub other_charges: f64,
-    pub total_freight: f64,
+    pub actual_weight: Decimal,
+    pub charged_weight: Decimal,
+    pub freight_amount: Decimal,
+    pub hamali_loading: Decimal,
+    pub other_charges: Decimal,
+    pub total_freight: Decimal,
     pub vehicle_id: String,
     pub eway_bill_no: String,
     pub status: LrStatus,
@@ -413,11 +664,11 @@ pub struct TripDispatch {
     pub branch_code: String,
     pub route: String,
     pub lr_ids: Vec<String>,
-    pub hire_payable: f64,
-    pub diesel_expense: f64,
-    pub toll_parking: f64,
-    pub loading_unloading: f64,
-    pub advance_paid: f64,
+    pub hire_payable: Decimal,
+    pub diesel_expense: Decimal,
+    pub toll_parking: Decimal,
+    pub loading_unloading: Decimal,
+    pub advance_paid: Decimal,
     pub settled: bool,
 }
 
@@ -517,7 +768,7 @@ pub struct CompanySecurity {
     pub vault_password_hint: String,
     pub user_access_control: bool,
     pub admin_username: String,
-    #[serde(alias = "tally_audit")]
+    #[serde(alias = "classic_audit")]
     pub tcraft_audit: bool,
     #[serde(default)]
     pub vault_password_hash: String,
@@ -572,7 +823,7 @@ pub struct BankAccount {
     pub upi_merchant_name: String,
     pub is_default: bool,
     pub cheque_printing_enabled: bool,
-    pub opening_balance: f64,
+    pub opening_balance: Decimal,
     #[serde(default)]
     pub portal_url: String,
     #[serde(default)]
@@ -606,8 +857,8 @@ pub enum InvoiceTemplate {
     ModernMinimal,
     CompactPos,
     DetailedGstEInvoice,
-    TallyGoodsInvoice,
-    TallyServicesInvoice,
+    ClassicGoodsInvoice,
+    ClassicServicesInvoice,
 }
 
 impl InvoiceTemplate {
@@ -617,8 +868,8 @@ impl InvoiceTemplate {
             Self::ModernMinimal => "Modern Minimal (Clean Indigo)",
             Self::CompactPos => "Compact / POS Receipt",
             Self::DetailedGstEInvoice => "Detailed GST & e-Invoice (IRN + HSN)",
-            Self::TallyGoodsInvoice => "Tcraft Goods Tax Invoice (Blue & Cream)",
-            Self::TallyServicesInvoice => "Tcraft Services Tax Invoice (Blue & Cream)",
+            Self::ClassicGoodsInvoice => "Tcraft Goods Tax Invoice (Blue & Cream)",
+            Self::ClassicServicesInvoice => "Tcraft Services Tax Invoice (Blue & Cream)",
         }
     }
     #[allow(dead_code)]
@@ -628,8 +879,8 @@ impl InvoiceTemplate {
             Self::ModernMinimal,
             Self::CompactPos,
             Self::DetailedGstEInvoice,
-            Self::TallyGoodsInvoice,
-            Self::TallyServicesInvoice,
+            Self::ClassicGoodsInvoice,
+            Self::ClassicServicesInvoice,
         ]
     }
 }
@@ -670,7 +921,7 @@ pub struct Ledger {
     pub id: String,
     pub name: String,
     pub group: String,
-    pub opening_balance: f64,
+    pub opening_balance: Decimal,
     pub opening_drcr: DrCr,
     pub gstin: String,
     pub state: String,
@@ -679,8 +930,8 @@ pub struct Ledger {
     pub address: String,
     pub phone: String,
     pub email: String,
-    pub credit_limit: f64,
-    pub gst_rate: f64,
+    pub credit_limit: Decimal,
+    pub gst_rate: Decimal,
     pub is_bank_ledger: bool,
     #[serde(default)]
     pub maintain_bill_by_bill: bool,
@@ -699,7 +950,7 @@ pub struct CostCentre {
 pub struct CurrencyMaster {
     pub symbol: String,
     pub formal_name: String,
-    pub rate_per_base: f64,
+    pub rate_per_base: Decimal,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -744,11 +995,11 @@ pub struct StockItem {
     pub godown: String,
     pub hsn_sac: String,
     pub taxability: Taxability,
-    pub gst_rate: f64,
-    pub cess_rate: f64,
-    pub opening_qty: f64,
-    pub opening_rate: f64,
-    pub standard_selling_price: f64,
+    pub gst_rate: Decimal,
+    pub cess_rate: Decimal,
+    pub opening_qty: Decimal,
+    pub opening_rate: Decimal,
+    pub standard_selling_price: Decimal,
     pub is_service: bool,
     #[serde(default)]
     pub barcode: String,
@@ -767,11 +1018,11 @@ pub struct Employee {
     pub bank_account: String,
     #[serde(default)]
     pub ifsc_code: String,
-    pub monthly_basic: f64,
+    pub monthly_basic: Decimal,
     #[serde(default)]
-    pub hra: f64,
+    pub hra: Decimal,
     #[serde(default)]
-    pub conveyance: f64,
+    pub conveyance: Decimal,
     #[serde(default)]
     pub pf_applicable: bool,
     #[serde(default)]
@@ -779,7 +1030,7 @@ pub struct Employee {
     #[serde(default)]
     pub pt_applicable: bool,
     #[serde(default)]
-    pub tds_monthly: f64,
+    pub tds_monthly: Decimal,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -991,7 +1242,7 @@ pub struct BillAllocation {
     pub reference_type: BillReferenceType,
     pub credit_period_days: u32,
     pub due_date: String, // YYYY-MM-DD
-    pub amount: f64,
+    pub amount: Decimal,
     pub drcr: DrCr,
 }
 
@@ -999,7 +1250,7 @@ pub struct BillAllocation {
 pub struct VoucherLedgerEntry {
     pub ledger_id: String,
     pub drcr: DrCr,
-    pub amount: f64,
+    pub amount: Decimal,
     pub cost_centre: String,
 }
 
@@ -1009,17 +1260,17 @@ pub struct VoucherItemLine {
     pub description: String,
     pub hsn_sac: String,
     pub godown: String,
-    pub qty: f64,
+    pub qty: Decimal,
     pub unit: String,
-    pub rate: f64,
-    pub discount_pct: f64,
-    pub taxable_value: f64,
-    pub gst_rate: f64,
-    pub cgst: f64,
-    pub sgst: f64,
-    pub igst: f64,
-    pub cess: f64,
-    pub total: f64,
+    pub rate: Decimal,
+    pub discount_pct: Decimal,
+    pub taxable_value: Decimal,
+    pub gst_rate: Decimal,
+    pub cgst: Decimal,
+    pub sgst: Decimal,
+    pub igst: Decimal,
+    pub cess: Decimal,
+    pub total: Decimal,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1039,12 +1290,12 @@ pub struct Voucher {
     pub is_cancelled: bool,
     pub entries: Vec<VoucherLedgerEntry>,
     pub items: Vec<VoucherItemLine>,
-    pub total_taxable: f64,
-    pub total_cgst: f64,
-    pub total_sgst: f64,
-    pub total_igst: f64,
-    pub total_cess: f64,
-    pub grand_total: f64,
+    pub total_taxable: Decimal,
+    pub total_cgst: Decimal,
+    pub total_sgst: Decimal,
+    pub total_igst: Decimal,
+    pub total_cess: Decimal,
+    pub grand_total: Decimal,
     pub narration: String,
     pub irn: String,
     pub ack_no: String,
@@ -1059,7 +1310,90 @@ pub struct Voucher {
     #[serde(default)]
     pub bank_tx_type: BankTransactionType,
     #[serde(default)]
-    pub round_off: f64,
+    pub round_off: Decimal,
+    #[serde(default)]
+    pub is_proforma: bool,
+    #[serde(default)]
+    pub reversed_voucher_id: Option<String>,
+    #[serde(default)]
+    pub reversal_voucher_id: Option<String>,
+    #[serde(default)]
+    pub payment_term_id: Option<String>,
+    #[serde(default)]
+    pub fiscal_position_id: Option<String>,
+    #[serde(default)]
+    pub payment_link_url: Option<String>,
+    #[serde(default)]
+    pub payment_provider_ref: Option<String>,
+    #[serde(default)]
+    pub analytic_distributions: Vec<tcraft_accounting::AnalyticDistribution>,
+}
+
+impl Default for Voucher {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            voucher_type: VoucherType::Journal,
+            voucher_number: String::new(),
+            date: String::new(),
+            mode: VoucherMode::AccountingInvoice,
+            party_ledger_id: String::new(),
+            sales_or_purchase_ledger_id: String::new(),
+            place_of_supply: String::new(),
+            place_of_supply_code: String::new(),
+            reverse_charge: false,
+            is_post_dated: false,
+            is_optional: false,
+            is_cancelled: false,
+            entries: Vec::new(),
+            items: Vec::new(),
+            total_taxable: Decimal::ZERO,
+            total_cgst: Decimal::ZERO,
+            total_sgst: Decimal::ZERO,
+            total_igst: Decimal::ZERO,
+            total_cess: Decimal::ZERO,
+            grand_total: Decimal::ZERO,
+            narration: String::new(),
+            irn: String::new(),
+            ack_no: String::new(),
+            ack_date: String::new(),
+            eway_bill_no: String::new(),
+            bank_account_id: String::new(),
+            cheque_no: String::new(),
+            reconciled_date: None,
+            bank_ref: String::new(),
+            bill_allocations: Vec::new(),
+            bank_tx_type: BankTransactionType::default(),
+            round_off: Decimal::ZERO,
+            is_proforma: false,
+            reversed_voucher_id: None,
+            reversal_voucher_id: None,
+            payment_term_id: None,
+            fiscal_position_id: None,
+            payment_link_url: None,
+            payment_provider_ref: None,
+            analytic_distributions: Vec::new(),
+        }
+    }
+}
+
+static UNIQUE_ID_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn next_unique_id(prefix: &str) -> String {
+    let seq = UNIQUE_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let ts = chrono::Utc::now().timestamp_millis();
+    format!("{prefix}_{ts}_{seq}")
+}
+
+impl Voucher {
+    pub fn new_empty(voucher_type: VoucherType, date: &str) -> Self {
+        Self {
+            id: next_unique_id("v"),
+            voucher_type,
+            date: date.to_string(),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

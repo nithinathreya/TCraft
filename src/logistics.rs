@@ -42,9 +42,9 @@ pub fn compute_logistics_mis(company: &Company) -> LogisticsMisSummary {
     let mut in_transit = 0usize;
     let mut delivered = 0usize;
     let mut unbilled = 0usize;
-    let mut total_freight = 0.0;
-    let mut branch_map: BTreeMap<String, f64> = BTreeMap::new();
-    let mut route_map: BTreeMap<String, f64> = BTreeMap::new();
+    let mut total_freight = crate::models::Decimal::ZERO;
+    let mut branch_map: BTreeMap<String, crate::models::Decimal> = BTreeMap::new();
+    let mut route_map: BTreeMap<String, crate::models::Decimal> = BTreeMap::new();
 
     for lr in &company.lorry_receipts {
         if lr.status == LrStatus::Cancelled {
@@ -65,14 +65,14 @@ pub fn compute_logistics_mis(company: &Company) -> LogisticsMisSummary {
         } else {
             lr.branch_code.trim().to_string()
         };
-        *branch_map.entry(b_key).or_insert(0.0) += lr.total_freight;
+        *branch_map.entry(b_key).or_insert(crate::models::Decimal::ZERO) += lr.total_freight;
         let r_key = format!("{} -> {}", lr.from_station.trim(), lr.to_station.trim());
-        *route_map.entry(r_key).or_insert(0.0) += lr.total_freight;
+        *route_map.entry(r_key).or_insert(crate::models::Decimal::ZERO) += lr.total_freight;
     }
 
     let mut trip_profits = Vec::new();
     for t in &company.trips {
-        let lr_rev: f64 = company
+        let lr_rev: crate::models::Decimal = company
             .lorry_receipts
             .iter()
             .filter(|lr| t.lr_ids.contains(&lr.id) && lr.status != LrStatus::Cancelled)
@@ -89,10 +89,10 @@ pub fn compute_logistics_mis(company: &Company) -> LogisticsMisSummary {
             trip_no: t.trip_no.clone(),
             route: t.route.clone(),
             vehicle_reg: vreg,
-            lr_revenue: round2(lr_rev),
-            total_cost: cost,
-            net_profit: round2(lr_rev - cost),
-            balance_payable: round2((t.hire_payable - t.advance_paid).max(0.0)),
+            lr_revenue: crate::models::dec_to_f64(round2(lr_rev)),
+            total_cost: crate::models::dec_to_f64(cost),
+            net_profit: crate::models::dec_to_f64(round2(lr_rev - cost)),
+            balance_payable: crate::models::dec_to_f64(round2((t.hire_payable - t.advance_paid).max(crate::models::Decimal::ZERO))),
         });
     }
 
@@ -102,9 +102,9 @@ pub fn compute_logistics_mis(company: &Company) -> LogisticsMisSummary {
         in_transit_count: in_transit,
         delivered_count: delivered,
         unbilled_lr_count: unbilled,
-        total_freight_revenue: total_freight,
-        branch_revenue: branch_map.into_iter().map(|(k, v)| (k, round2(v))).collect(),
-        route_revenue: route_map.into_iter().map(|(k, v)| (k, round2(v))).collect(),
+        total_freight_revenue: crate::models::dec_to_f64(total_freight),
+        branch_revenue: branch_map.into_iter().map(|(k, v)| (k, crate::models::dec_to_f64(round2(v)))).collect(),
+        route_revenue: route_map.into_iter().map(|(k, v)| (k, crate::models::dec_to_f64(round2(v)))).collect(),
         trip_profits,
     }
 }
@@ -176,10 +176,10 @@ pub fn convert_lr_to_sales_voucher(company: &mut Company, lr_id: &str) -> Result
         ],
         items: Vec::new(),
         total_taxable: amt,
-        total_cgst: 0.0,
-        total_sgst: 0.0,
-        total_igst: 0.0,
-        total_cess: 0.0,
+        total_cgst: crate::models::Decimal::ZERO,
+        total_sgst: crate::models::Decimal::ZERO,
+        total_igst: crate::models::Decimal::ZERO,
+        total_cess: crate::models::Decimal::ZERO,
         grand_total: amt,
         narration: format!(
             "Freight Bill against LR {} ({} -> {}, {} pkgs, {:.1} kg)",
@@ -195,7 +195,8 @@ pub fn convert_lr_to_sales_voucher(company: &mut Company, lr_id: &str) -> Result
         bank_ref: String::new(),
         bill_allocations: Vec::new(),
         bank_tx_type: BankTransactionType::Cheque,
-        round_off: 0.0,
+        round_off: crate::models::Decimal::ZERO,
+        ..Default::default()
     });
 
     if let Some(target) = company.lorry_receipts.iter_mut().find(|x| x.id == lr_id) {
@@ -229,7 +230,7 @@ mod tests {
             owner_name: "Sri Sai Transports".into(),
             driver_name: "Ramesh".into(),
             driver_phone: "9848012345".into(),
-            capacity_tons: 16.0,
+            capacity_tons: crate::models::dec(16.0),
             is_owned: false,
         });
         comp.lorry_receipts.push(LorryReceipt {
@@ -244,12 +245,12 @@ mod tests {
             to_station: "Mumbai".into(),
             packages: 40,
             goods_desc: "Industrial Valves".into(),
-            actual_weight: 2200.0,
-            charged_weight: 2500.0,
-            freight_amount: 22_000.0,
-            hamali_loading: 1_500.0,
-            other_charges: 500.0,
-            total_freight: 24_000.0,
+            actual_weight: crate::models::dec(2200.0),
+            charged_weight: crate::models::dec(2500.0),
+            freight_amount: crate::models::dec(22_000.0),
+            hamali_loading: crate::models::dec(1_500.0),
+            other_charges: crate::models::dec(500.0),
+            total_freight: crate::models::dec(24_000.0),
             vehicle_id: "veh_1".into(),
             eway_bill_no: "EWB55667788".into(),
             status: LrStatus::Delivered,
@@ -265,11 +266,11 @@ mod tests {
             branch_code: "HYD".into(),
             route: "Hyderabad -> Mumbai".into(),
             lr_ids: vec!["lr_1".into()],
-            hire_payable: 14_000.0,
-            diesel_expense: 3_500.0,
-            toll_parking: 800.0,
-            loading_unloading: 700.0,
-            advance_paid: 5_000.0,
+            hire_payable: crate::models::dec(14_000.0),
+            diesel_expense: crate::models::dec(3_500.0),
+            toll_parking: crate::models::dec(800.0),
+            loading_unloading: crate::models::dec(700.0),
+            advance_paid: crate::models::dec(5_000.0),
             settled: false,
         });
 
@@ -288,6 +289,6 @@ mod tests {
         let mis2 = compute_logistics_mis(&comp);
         assert_eq!(mis2.unbilled_lr_count, 0);
         let fin = compute_financials(&comp, false);
-        assert!((fin.total_closing_dr - fin.total_closing_cr).abs() < 0.05);
+        assert!((fin.total_closing_dr - fin.total_closing_cr).abs() < crate::models::dec(0.05));
     }
 }

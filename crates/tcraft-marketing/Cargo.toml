@@ -1,0 +1,15 @@
+[package]
+name = "tcraft-marketing"
+version = "0.0.9-alpha"
+edition = "2021"
+
+[dependencies]
+tcraft-core = { path = "../tcraft-core" }
+serde = { version = "1.0", features = ["derive"] }
+rust_decimal = { version = "1", features = ["serde-with-float", "maths"] }
+chrono = { version = "0.4", features = ["serde"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std"] }
+webpki-roots = "1"
+base64 = "0.22"

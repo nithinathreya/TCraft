@@ -1,0 +1,10 @@
+[package]
+name = "tcraft-erp-ui"
+version = "0.0.9-alpha"
+edition = "2021"
+description = "Scoped modern ERP Precision design language and components for TCraft Phase 0–8 modules"
+
+[dependencies]
+egui = "0.29"
+chrono = { version = "0.4", features = ["serde"] }
+rust_decimal = "1"

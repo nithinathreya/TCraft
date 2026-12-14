@@ -115,8 +115,8 @@ pub fn run_indian_audit(
     let g3b = compute_gstr3b(company, "");
 
     let mut period_vouchers = Vec::new();
-    let mut period_sales = 0.0;
-    let mut period_purchases = 0.0;
+    let mut period_sales = crate::models::Decimal::ZERO;
+    let mut period_purchases = crate::models::Decimal::ZERO;
     let mut unreconciled_bank = 0usize;
     let mut cash_40a3_flags = Vec::new();
     let mut eway_flags = Vec::new();
@@ -134,7 +134,7 @@ pub fn run_indian_audit(
             VoucherType::Sales => {
                 period_sales = round2(period_sales + v.total_taxable);
                 if company.features.enable_e_way_bill
-                    && v.grand_total > 50_000.0
+                    && v.grand_total > crate::models::Decimal::from(50_000)
                     && v.eway_bill_no.trim().is_empty()
                 {
                     eway_flags.push(format!(
@@ -155,7 +155,7 @@ pub fn run_indian_audit(
                         .map(|l| l.group == "Cash-in-Hand")
                         .unwrap_or(false)
                 });
-                if uses_cash && v.grand_total > 10_000.0 {
+                if uses_cash && v.grand_total > crate::models::Decimal::from(10_000) {
                     cash_40a3_flags.push(format!(
                         "{} (Rs. {:.2}): Cash payment > Rs. 10,000 (Sec 40A(3) disallowance risk)",
                         v.voucher_number, v.grand_total
@@ -182,7 +182,7 @@ pub fn run_indian_audit(
     checks.push(AuditCheckItem {
         standard: "Ind AS 1 / AS-1".into(),
         title: "Trial Balance Double-Entry Equality".into(),
-        status: if tb_diff < 1.0 {
+        status: if tb_diff < crate::models::Decimal::ONE {
             AuditCheckStatus::Pass
         } else {
             AuditCheckStatus::Fail
@@ -198,7 +198,7 @@ pub fn run_indian_audit(
     checks.push(AuditCheckItem {
         standard: "Companies Act Sch. III".into(),
         title: "Balance Sheet Assets vs Liabilities Reconciliation".into(),
-        status: if bs_diff < 1.0 {
+        status: if bs_diff < crate::models::Decimal::ONE {
             AuditCheckStatus::Pass
         } else {
             AuditCheckStatus::Fail
@@ -302,11 +302,11 @@ pub fn run_indian_audit(
         from_date,
         to_date,
         voucher_count: period_vouchers.len(),
-        period_sales,
-        period_purchases,
-        period_net_profit: fin.net_profit,
-        closing_stock: fin.closing_stock_value,
-        gst_net_payable,
+        period_sales: crate::models::dec_to_f64(period_sales),
+        period_purchases: crate::models::dec_to_f64(period_purchases),
+        period_net_profit: crate::models::dec_to_f64(fin.net_profit),
+        closing_stock: crate::models::dec_to_f64(fin.closing_stock_value),
+        gst_net_payable: crate::models::dec_to_f64(gst_net_payable),
         checks,
         exceptions,
     }

@@ -1,5 +1,5 @@
 //! TCraft Theme & Rearrangeable Layout Engine
-//! Supports built-in presets (TCraft Classic, Frappe Books, Zoho Books, QuickBooks, Odoo)
+//! Supports built-in presets (TCraft Classic, Frappe Books, Zoho Books, QuickBooks, TCraft-O)
 //! plus live rearrangement of panels, Gateway sections, KPI cards, menu columns, and colors.
 
 use eframe::egui::{self, Color32, Context, Rounding, Stroke};
@@ -11,7 +11,7 @@ pub enum ThemePreset {
     FrappeBooks,
     ZohoBooks,
     QuickBooks,
-    Odoo,
+    TCraftO,
 }
 
 impl ThemePreset {
@@ -21,7 +21,7 @@ impl ThemePreset {
             Self::FrappeBooks,
             Self::ZohoBooks,
             Self::QuickBooks,
-            Self::Odoo,
+            Self::TCraftO,
         ]
     }
 
@@ -31,7 +31,7 @@ impl ThemePreset {
             Self::FrappeBooks => "Frappe Books",
             Self::ZohoBooks => "TCraft-Z",
             Self::QuickBooks => "TCraft-Q",
-            Self::Odoo => "TCraft-O",
+            Self::TCraftO => "TCraft-O",
         }
     }
 
@@ -41,7 +41,7 @@ impl ThemePreset {
             Self::FrappeBooks => "Minimalist Frappe Blue • Left Sidebar • Rounded Cards",
             Self::ZohoBooks => "Blue & Emerald • Left Sidebar • Clean Ledger Grid",
             Self::QuickBooks => "Emerald Green • Left Sidebar • Action-First Dashboard",
-            Self::Odoo => "Plum & Teal • Top/Right Bar • ERP App Layout",
+            Self::TCraftO => "Plum & Teal • Top/Right Bar • ERP App Layout",
         }
     }
 }
@@ -426,13 +426,13 @@ impl ThemeConfig {
                 input_align: TextBoxAlign::Left,
                 button_height: 26.0,
             },
-            ThemePreset::Odoo => Self {
+            ThemePreset::TCraftO => Self {
                 preset,
                 dark_mode: false,
                 panel_bg: [248, 249, 250],
                 card_bg: [255, 255, 255],
-                primary_color: [113, 75, 103], // Odoo Purple #714B67
-                accent_color: [1, 126, 132],   // Odoo Teal #017E84
+                primary_color: [113, 75, 103], // Plum Purple #714B67
+                accent_color: [1, 126, 132],   // Deep Teal #017E84
                 border_color: [222, 226, 230],
                 corner_radius: 4.0,
                 font_scale: 1.0,
@@ -588,7 +588,7 @@ mod tests {
     fn test_all_five_presets_and_layout_rearrangement() {
         assert_eq!(ThemePreset::ZohoBooks.label(), "TCraft-Z");
         assert_eq!(ThemePreset::QuickBooks.label(), "TCraft-Q");
-        assert_eq!(ThemePreset::Odoo.label(), "TCraft-O");
+        assert_eq!(ThemePreset::TCraftO.label(), "TCraft-O");
 
         for preset in ThemePreset::all() {
             let cfg = ThemeConfig::from_preset(*preset);
@@ -606,14 +606,14 @@ mod tests {
             assert_eq!(parsed.primary_color, cfg.primary_color);
         }
 
-        // Verify distinct brand colors for FrappeBooks, ZohoBooks, QuickBooks, Odoo
+        // Verify distinct brand colors for FrappeBooks, ZohoBooks, QuickBooks, TCraftO
         let frappe = ThemeConfig::from_preset(ThemePreset::FrappeBooks);
         let zoho = ThemeConfig::from_preset(ThemePreset::ZohoBooks);
         let qb = ThemeConfig::from_preset(ThemePreset::QuickBooks);
-        let odoo = ThemeConfig::from_preset(ThemePreset::Odoo);
+        let tcraft_o = ThemeConfig::from_preset(ThemePreset::TCraftO);
         assert_ne!(frappe.primary_color, qb.primary_color);
-        assert_ne!(zoho.primary_color, odoo.primary_color);
-        assert_eq!(odoo.shortcut_bar_position, SidebarPosition::Top);
-        assert!(odoo.swap_menu_columns);
+        assert_ne!(zoho.primary_color, tcraft_o.primary_color);
+        assert_eq!(tcraft_o.shortcut_bar_position, SidebarPosition::Top);
+        assert!(tcraft_o.swap_menu_columns);
     }
 }

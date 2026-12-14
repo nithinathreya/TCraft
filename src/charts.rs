@@ -76,39 +76,41 @@ pub fn build_analytics_dashboard(
 
 /// Ind AS 1: Statement of Profit & Loss breakdown
 pub fn compute_pl_chart_bars(fin: &FinancialSummary) -> Vec<ChartBar> {
+    use crate::models::dec_to_f64 as f;
     vec![
-        ChartBar { label: "Sales".into(), value: fin.sales_total, color: Color32::from_rgb(14, 116, 144) },
-        ChartBar { label: "Purchases".into(), value: fin.purchase_total, color: Color32::from_rgb(217, 119, 6) },
-        ChartBar { label: "Direct Exp".into(), value: fin.direct_expense, color: Color32::from_rgb(234, 88, 12) },
-        ChartBar { label: "Gross Profit".into(), value: fin.gross_profit, color: Color32::from_rgb(22, 163, 74) },
-        ChartBar { label: "Indirect Inc".into(), value: fin.indirect_income, color: Color32::from_rgb(37, 99, 235) },
-        ChartBar { label: "Indirect Exp".into(), value: fin.indirect_expense, color: Color32::from_rgb(220, 38, 38) },
-        ChartBar { label: "Net Profit".into(), value: fin.net_profit, color: Color32::from_rgb(21, 128, 61) },
+        ChartBar { label: "Sales".into(), value: f(fin.sales_total), color: Color32::from_rgb(14, 116, 144) },
+        ChartBar { label: "Purchases".into(), value: f(fin.purchase_total), color: Color32::from_rgb(217, 119, 6) },
+        ChartBar { label: "Direct Exp".into(), value: f(fin.direct_expense), color: Color32::from_rgb(234, 88, 12) },
+        ChartBar { label: "Gross Profit".into(), value: f(fin.gross_profit), color: Color32::from_rgb(22, 163, 74) },
+        ChartBar { label: "Indirect Inc".into(), value: f(fin.indirect_income), color: Color32::from_rgb(37, 99, 235) },
+        ChartBar { label: "Indirect Exp".into(), value: f(fin.indirect_expense), color: Color32::from_rgb(220, 38, 38) },
+        ChartBar { label: "Net Profit".into(), value: f(fin.net_profit), color: Color32::from_rgb(21, 128, 61) },
     ]
 }
 
 /// Ind AS 1 / Schedule III: Balance Sheet Asset & Liability composition
 /// Conservation: Sum(asset_segments) == fin.total_assets; Sum(liability_segments) == fin.total_liabilities
 pub fn compute_bs_chart_segments(fin: &FinancialSummary) -> (Vec<ChartBar>, Vec<ChartBar>) {
-    let other_current_assets = round2((fin.current_assets - fin.cash_and_bank - fin.debtors_total - fin.closing_stock_value).max(0.0));
+    use crate::models::{dec_to_f64 as f, Decimal};
+    let other_current_assets = round2((fin.current_assets - fin.cash_and_bank - fin.debtors_total - fin.closing_stock_value).max(Decimal::ZERO));
     let non_current_assets = round2(fin.total_assets - fin.cash_and_bank - fin.debtors_total - fin.closing_stock_value - other_current_assets);
 
     let mut assets = vec![
-        ChartBar { label: "Cash & Bank".into(), value: fin.cash_and_bank, color: Color32::from_rgb(30, 64, 175) },
-        ChartBar { label: "Sundry Debtors".into(), value: fin.debtors_total, color: Color32::from_rgb(14, 116, 144) },
-        ChartBar { label: "Closing Stock".into(), value: fin.closing_stock_value, color: Color32::from_rgb(217, 119, 6) },
-        ChartBar { label: "Other Curr. Assets".into(), value: other_current_assets, color: Color32::from_rgb(100, 116, 139) },
-        ChartBar { label: "Fixed & Non-Curr.".into(), value: non_current_assets, color: Color32::from_rgb(79, 70, 229) },
+        ChartBar { label: "Cash & Bank".into(), value: f(fin.cash_and_bank), color: Color32::from_rgb(30, 64, 175) },
+        ChartBar { label: "Sundry Debtors".into(), value: f(fin.debtors_total), color: Color32::from_rgb(14, 116, 144) },
+        ChartBar { label: "Closing Stock".into(), value: f(fin.closing_stock_value), color: Color32::from_rgb(217, 119, 6) },
+        ChartBar { label: "Other Curr. Assets".into(), value: f(other_current_assets), color: Color32::from_rgb(100, 116, 139) },
+        ChartBar { label: "Fixed & Non-Curr.".into(), value: f(non_current_assets), color: Color32::from_rgb(79, 70, 229) },
     ];
     assets.retain(|b| b.value.abs() > 0.005);
 
     let other_liabilities = round2(fin.total_liabilities - fin.capital_total - fin.total_debt - fin.creditors_total - fin.net_profit);
     let mut liabilities = vec![
-        ChartBar { label: "Capital & Reserves".into(), value: fin.capital_total, color: Color32::from_rgb(15, 118, 110) },
-        ChartBar { label: "Loans / Debt".into(), value: fin.total_debt, color: Color32::from_rgb(180, 83, 9) },
-        ChartBar { label: "Sundry Creditors".into(), value: fin.creditors_total, color: Color32::from_rgb(220, 38, 38) },
-        ChartBar { label: "Other Liabilities".into(), value: other_liabilities, color: Color32::from_rgb(100, 116, 139) },
-        ChartBar { label: "Net Profit".into(), value: fin.net_profit, color: Color32::from_rgb(21, 128, 61) },
+        ChartBar { label: "Capital & Reserves".into(), value: f(fin.capital_total), color: Color32::from_rgb(15, 118, 110) },
+        ChartBar { label: "Loans / Debt".into(), value: f(fin.total_debt), color: Color32::from_rgb(180, 83, 9) },
+        ChartBar { label: "Sundry Creditors".into(), value: f(fin.creditors_total), color: Color32::from_rgb(220, 38, 38) },
+        ChartBar { label: "Other Liabilities".into(), value: f(other_liabilities), color: Color32::from_rgb(100, 116, 139) },
+        ChartBar { label: "Net Profit".into(), value: f(fin.net_profit), color: Color32::from_rgb(21, 128, 61) },
     ];
     liabilities.retain(|b| b.value.abs() > 0.005);
 
@@ -133,25 +135,33 @@ pub fn compute_monthly_series(company: &Company, include_post_dated: bool) -> Ve
             receipts: 0.0,
             payments: 0.0,
         });
+        let gt = crate::models::dec_to_f64(v.grand_total);
         match v.voucher_type {
-            VoucherType::Sales => entry.sales = round2(entry.sales + v.grand_total),
-            VoucherType::Purchase => entry.purchases = round2(entry.purchases + v.grand_total),
-            VoucherType::Receipt => entry.receipts = round2(entry.receipts + v.grand_total),
-            VoucherType::Payment => entry.payments = round2(entry.payments + v.grand_total),
+            VoucherType::Sales => entry.sales = (entry.sales + gt * 1.0).round() / 1.0,
+            VoucherType::Purchase => entry.purchases = entry.purchases + gt,
+            VoucherType::Receipt => entry.receipts = entry.receipts + gt,
+            VoucherType::Payment => entry.payments = entry.payments + gt,
             _ => {}
         }
+    }
+    for pt in map.values_mut() {
+        pt.sales = (pt.sales * 100.0).round() / 100.0;
+        pt.purchases = (pt.purchases * 100.0).round() / 100.0;
+        pt.receipts = (pt.receipts * 100.0).round() / 100.0;
+        pt.payments = (pt.payments * 100.0).round() / 100.0;
     }
     map.into_values().collect()
 }
 
 /// Ind AS 109 / TCraft Bills Aging Partition (0-30, 31-60, 61-90, >90 days)
 pub fn compute_aging_bars(company: &Company, as_of_date: &str, receivables: bool) -> Vec<ChartBar> {
+    use crate::models::{dec_to_f64 as f, Decimal};
     let summaries = if receivables {
         get_receivables_ageing_report(company, as_of_date)
     } else {
         get_payables_ageing_report(company, as_of_date)
     };
-    let (mut b0, mut b31, mut b61, mut b90) = (0.0, 0.0, 0.0, 0.0);
+    let (mut b0, mut b31, mut b61, mut b90) = (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
     for s in &summaries {
         b0 = round2(b0 + s.bucket_0_to_30);
         b31 = round2(b31 + s.bucket_31_to_60);
@@ -159,21 +169,22 @@ pub fn compute_aging_bars(company: &Company, as_of_date: &str, receivables: bool
         b90 = round2(b90 + s.bucket_beyond_90);
     }
     vec![
-        ChartBar { label: "0-30 Days".into(), value: b0, color: Color32::from_rgb(22, 163, 74) },
-        ChartBar { label: "31-60 Days".into(), value: b31, color: Color32::from_rgb(234, 179, 8) },
-        ChartBar { label: "61-90 Days".into(), value: b61, color: Color32::from_rgb(234, 88, 12) },
-        ChartBar { label: ">90 Days".into(), value: b90, color: Color32::from_rgb(220, 38, 38) },
+        ChartBar { label: "0-30 Days".into(), value: f(b0), color: Color32::from_rgb(22, 163, 74) },
+        ChartBar { label: "31-60 Days".into(), value: f(b31), color: Color32::from_rgb(234, 179, 8) },
+        ChartBar { label: "61-90 Days".into(), value: f(b61), color: Color32::from_rgb(234, 88, 12) },
+        ChartBar { label: ">90 Days".into(), value: f(b90), color: Color32::from_rgb(220, 38, 38) },
     ]
 }
 
 /// GST Compliance Chart: Outward Tax vs Eligible ITC vs Net Cash Payable
 pub fn compute_gst_chart_rows(company: &Company, gst_period: &str) -> Vec<GstTaxChartRow> {
+    use crate::models::dec_to_f64 as f;
     let g = compute_gstr3b(company, gst_period);
     vec![
-        GstTaxChartRow { head: "CGST".into(), outward: g.outward_cgst, itc: g.itc_cgst, net_payable: g.net_payable_cgst },
-        GstTaxChartRow { head: "SGST".into(), outward: g.outward_sgst, itc: g.itc_sgst, net_payable: g.net_payable_sgst },
-        GstTaxChartRow { head: "IGST".into(), outward: g.outward_igst, itc: g.itc_igst, net_payable: g.net_payable_igst },
-        GstTaxChartRow { head: "Cess".into(), outward: g.outward_cess, itc: g.itc_cess, net_payable: g.net_payable_cess },
+        GstTaxChartRow { head: "CGST".into(), outward: f(g.outward_cgst), itc: f(g.itc_cgst), net_payable: f(g.net_payable_cgst) },
+        GstTaxChartRow { head: "SGST".into(), outward: f(g.outward_sgst), itc: f(g.itc_sgst), net_payable: f(g.net_payable_sgst) },
+        GstTaxChartRow { head: "IGST".into(), outward: f(g.outward_igst), itc: f(g.itc_igst), net_payable: f(g.net_payable_igst) },
+        GstTaxChartRow { head: "Cess".into(), outward: f(g.outward_cess), itc: f(g.itc_cess), net_payable: f(g.net_payable_cess) },
     ]
 }
 
@@ -191,7 +202,7 @@ pub fn compute_stock_chart_bars(fin: &FinancialSummary) -> Vec<ChartBar> {
         .enumerate()
         .map(|(i, s)| ChartBar {
             label: s.name.clone(),
-            value: s.closing_value,
+            value: crate::models::dec_to_f64(s.closing_value),
             color: palette[i % palette.len()],
         })
         .collect()
@@ -199,16 +210,17 @@ pub fn compute_stock_chart_bars(fin: &FinancialSummary) -> Vec<ChartBar> {
 
 /// TCraft Key Financial Ratios
 pub fn compute_ratio_bars(fin: &FinancialSummary) -> Vec<ChartBar> {
+    use crate::models::dec_to_f64 as f;
     let r = crate::accounting::compute_ratio_analysis(fin);
     vec![
-        ChartBar { label: "Current Ratio".into(), value: r.current_ratio, color: Color32::from_rgb(14, 116, 144) },
-        ChartBar { label: "Quick Ratio".into(), value: r.quick_ratio, color: Color32::from_rgb(37, 99, 235) },
-        ChartBar { label: "Cash Ratio".into(), value: r.cash_ratio, color: Color32::from_rgb(59, 130, 246) },
-        ChartBar { label: "Debt/Equity".into(), value: r.debt_to_equity, color: Color32::from_rgb(217, 119, 6) },
-        ChartBar { label: "GP %".into(), value: r.gross_profit_pct, color: Color32::from_rgb(22, 163, 74) },
-        ChartBar { label: "NP %".into(), value: r.net_profit_pct, color: Color32::from_rgb(21, 128, 61) },
-        ChartBar { label: "ROCE %".into(), value: r.roce_pct, color: Color32::from_rgb(124, 58, 237) },
-        ChartBar { label: "Stock Turn".into(), value: r.inventory_turnover, color: Color32::from_rgb(180, 83, 9) },
+        ChartBar { label: "Current Ratio".into(), value: f(r.current_ratio), color: Color32::from_rgb(14, 116, 144) },
+        ChartBar { label: "Quick Ratio".into(), value: f(r.quick_ratio), color: Color32::from_rgb(37, 99, 235) },
+        ChartBar { label: "Cash Ratio".into(), value: f(r.cash_ratio), color: Color32::from_rgb(59, 130, 246) },
+        ChartBar { label: "Debt/Equity".into(), value: f(r.debt_to_equity), color: Color32::from_rgb(217, 119, 6) },
+        ChartBar { label: "GP %".into(), value: f(r.gross_profit_pct), color: Color32::from_rgb(22, 163, 74) },
+        ChartBar { label: "NP %".into(), value: f(r.net_profit_pct), color: Color32::from_rgb(21, 128, 61) },
+        ChartBar { label: "ROCE %".into(), value: f(r.roce_pct), color: Color32::from_rgb(124, 58, 237) },
+        ChartBar { label: "Stock Turn".into(), value: f(r.inventory_turnover), color: Color32::from_rgb(180, 83, 9) },
     ]
 }
 

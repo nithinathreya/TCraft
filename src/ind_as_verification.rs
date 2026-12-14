@@ -50,11 +50,10 @@ use crate::sqlite_store::{
 use crate::upi::{build_upi_uri, generate_qr_bitmap, generate_qr_color_image};
 use crate::xml_exchange::{export_ledgers_to_xml, import_ledgers_from_xml};
 
-const EPS: f64 = 0.02;
-
-fn assert_approx(a: f64, b: f64, msg: &str) {
+fn assert_approx(a: Decimal, b: Decimal, msg: &str) {
+    let eps = dec(0.02);
     assert!(
-        (a - b).abs() <= EPS,
+        (a - b).abs() <= eps,
         "{}: expected {} ≈ {} (diff = {})",
         msg,
         a,
@@ -68,7 +67,7 @@ fn make_ledger(id: &str, name: &str, group: &str, opening: f64, drcr: DrCr, gsti
         id: id.into(),
         name: name.into(),
         group: group.into(),
-        opening_balance: opening,
+        opening_balance: dec(opening),
         opening_drcr: drcr,
         gstin: gstin.into(),
         state: state_name_from_code(state_code).into(),
@@ -77,8 +76,8 @@ fn make_ledger(id: &str, name: &str, group: &str, opening: f64, drcr: DrCr, gsti
         address: String::new(),
         phone: String::new(),
         email: String::new(),
-        credit_limit: 0.0,
-        gst_rate: 0.0,
+        credit_limit: Decimal::ZERO,
+        gst_rate: Decimal::ZERO,
         is_bank_ledger: group == "Bank Accounts",
         maintain_bill_by_bill: matches!(group, "Sundry Debtors" | "Sundry Creditors"),
         default_credit_days: 30,
@@ -92,10 +91,10 @@ fn make_voucher(
     date: &str,
     entries: Vec<(&str, DrCr, f64)>,
 ) -> Voucher {
-    let total_dr: f64 = entries
+    let total_dr: Decimal = entries
         .iter()
         .filter(|(_, dc, _)| *dc == DrCr::Dr)
-        .map(|(_, _, amt)| *amt)
+        .map(|(_, _, amt)| dec(*amt))
         .sum();
     Voucher {
         id: id.into(),
@@ -116,16 +115,16 @@ fn make_voucher(
             .map(|(lid, drcr, amount)| VoucherLedgerEntry {
                 ledger_id: lid.into(),
                 drcr,
-                amount,
+                amount: dec(amount),
                 cost_centre: String::new(),
             })
             .collect(),
         items: Vec::new(),
         total_taxable: total_dr,
-        total_cgst: 0.0,
-        total_sgst: 0.0,
-        total_igst: 0.0,
-        total_cess: 0.0,
+        total_cgst: Decimal::ZERO,
+        total_sgst: Decimal::ZERO,
+        total_igst: Decimal::ZERO,
+        total_cess: Decimal::ZERO,
         grand_total: total_dr,
         narration: String::new(),
         irn: String::new(),
@@ -138,7 +137,8 @@ fn make_voucher(
         bank_ref: String::new(),
         bill_allocations: Vec::new(),
         bank_tx_type: crate::models::BankTransactionType::Cheque,
-        round_off: 0.0,
+        round_off: Decimal::ZERO,
+        ..Default::default()
     }
 }
 
@@ -161,7 +161,7 @@ fn verify_ind_as_1_accounting_equation_and_trial_balance() {
             let stock_offset = if comp.features.integrate_accounts_inventory {
                 fin.opening_stock_value
             } else {
-                0.0
+                Decimal::ZERO
             };
             assert_approx(
                 fin.total_assets,
@@ -220,12 +220,12 @@ fn verify_ca_inter_final_accounts_practical_problem() {
     ];
 
     let fin = compute_financials(&comp, false);
-    assert_approx(fin.gross_profit, 100_000.0, "CA Inter Gross Profit == 1,00,000");
-    assert_approx(fin.net_profit, 50_000.0, "CA Inter Net Profit == 50,000");
+    assert_approx(fin.gross_profit, dec(100_000.0), "CA Inter Gross Profit == 1,00,000");
+    assert_approx(fin.net_profit, dec(50_000.0), "CA Inter Net Profit == 50,000");
     // Assets: Machinery 1,80,000 + Cash 1,40,000 + Debtors 3,80,000 = 7,00,000
     // Liabilities: Capital 5,00,000 + Creditors 1,50,000 + Net Profit 50,000 = 7,00,000
-    assert_approx(fin.total_assets, 700_000.0, "CA Inter Total Assets == 7,00,000");
-    assert_approx(fin.total_liabilities, 700_000.0, "CA Inter Total Liabilities == 7,00,000");
+    assert_approx(fin.total_assets, dec(700_000.0), "CA Inter Total Assets == 7,00,000");
+    assert_approx(fin.total_liabilities, dec(700_000.0), "CA Inter Total Liabilities == 7,00,000");
 }
 
 /// Ind AS 1 / Voucher Lifecycle Invariant:
@@ -251,7 +251,7 @@ fn verify_voucher_status_isolation_invariants() {
     assert_approx(after_excl.total_assets, baseline.total_assets, "Assets unchanged when excluded");
 
     let after_pdc = compute_financials(&comp, true);
-    assert_approx(after_pdc.sales_total, baseline.sales_total + 25000.0, "PDC included when enabled");
+    assert_approx(after_pdc.sales_total, baseline.sales_total + dec(25000.0), "PDC included when enabled");
     assert_approx(after_pdc.total_assets, after_pdc.total_liabilities, "BS balanced with PDC");
 }
 
@@ -268,11 +268,11 @@ fn verify_ind_as_2_inventory_weighted_average_and_conservation() {
         godown: "Main".into(),
         hsn_sac: "8471".into(),
         taxability: Taxability::Taxable,
-        gst_rate: 18.0,
-        cess_rate: 0.0,
-        opening_qty: 10.0,
-        opening_rate: 1000.0, // Opening Value = 10,000
-        standard_selling_price: 1500.0,
+        gst_rate: dec(18.0),
+        cess_rate: Decimal::ZERO,
+        opening_qty: dec(10.0),
+        opening_rate: dec(1000.0), // Opening Value = 10,000
+        standard_selling_price: dec(1500.0),
         is_service: false,
         barcode: String::new(),
     });
@@ -286,34 +286,34 @@ fn verify_ind_as_2_inventory_weighted_average_and_conservation() {
         description: "Server Blade".into(),
         hsn_sac: "8471".into(),
         godown: "Main".into(),
-        qty: 10.0,
+        qty: dec(10.0),
         unit: "NOS".into(),
-        rate: 1400.0,
-        discount_pct: 0.0,
-        taxable_value: 14000.0,
-        gst_rate: 18.0,
-        cgst: 1260.0,
-        sgst: 1260.0,
-        igst: 0.0,
-        cess: 0.0,
-        total: 16520.0,
+        rate: dec(1400.0),
+        discount_pct: Decimal::ZERO,
+        taxable_value: dec(14000.0),
+        gst_rate: dec(18.0),
+        cgst: dec(1260.0),
+        sgst: dec(1260.0),
+        igst: Decimal::ZERO,
+        cess: Decimal::ZERO,
+        total: dec(16520.0),
     });
     pur.items.push(VoucherItemLine {
         stock_item_id: "item_1".into(),
         description: "Server Blade".into(),
         hsn_sac: "8471".into(),
         godown: "Main".into(),
-        qty: 20.0,
+        qty: dec(20.0),
         unit: "NOS".into(),
-        rate: 1300.0,
-        discount_pct: 0.0,
-        taxable_value: 26000.0,
-        gst_rate: 18.0,
-        cgst: 2340.0,
-        sgst: 2340.0,
-        igst: 0.0,
-        cess: 0.0,
-        total: 30680.0,
+        rate: dec(1300.0),
+        discount_pct: Decimal::ZERO,
+        taxable_value: dec(26000.0),
+        gst_rate: dec(18.0),
+        cgst: dec(2340.0),
+        sgst: dec(2340.0),
+        igst: Decimal::ZERO,
+        cess: Decimal::ZERO,
+        total: dec(30680.0),
     });
 
     let mut sal = make_voucher("v_s", VoucherType::Sales, "SAL-1", "2026-11-05", vec![]);
@@ -322,17 +322,17 @@ fn verify_ind_as_2_inventory_weighted_average_and_conservation() {
         description: "Server Blade".into(),
         hsn_sac: "8471".into(),
         godown: "Main".into(),
-        qty: 12.0,
+        qty: dec(12.0),
         unit: "NOS".into(),
-        rate: 1600.0,
-        discount_pct: 0.0,
-        taxable_value: 19200.0,
-        gst_rate: 18.0,
-        cgst: 1728.0,
-        sgst: 1728.0,
-        igst: 0.0,
-        cess: 0.0,
-        total: 22656.0,
+        rate: dec(1600.0),
+        discount_pct: Decimal::ZERO,
+        taxable_value: dec(19200.0),
+        gst_rate: dec(18.0),
+        cgst: dec(1728.0),
+        sgst: dec(1728.0),
+        igst: Decimal::ZERO,
+        cess: Decimal::ZERO,
+        total: dec(22656.0),
     });
 
     comp.vouchers.extend([pur, sal]);
@@ -340,9 +340,9 @@ fn verify_ind_as_2_inventory_weighted_average_and_conservation() {
     assert_eq!(rows.len(), 1);
     let r = &rows[0];
     assert_approx(r.opening_qty + r.inward_qty - r.outward_qty, r.closing_qty, "Mass conservation");
-    assert_approx(r.closing_qty, 28.0, "Closing qty == 28");
-    assert_approx(r.avg_rate, 1250.0, "Weighted-average rate == 1250");
-    assert_approx(r.closing_value, 35000.0, "Closing value == 35000");
+    assert_approx(r.closing_qty, dec(28.0), "Closing qty == 28");
+    assert_approx(r.avg_rate, dec(1250.0), "Weighted-average rate == 1250");
+    assert_approx(r.closing_value, dec(35000.0), "Closing value == 35000");
 }
 
 /// CA Intermediate / Final GST Practical Problem:
@@ -356,11 +356,11 @@ fn verify_ca_gst_practical_problem_and_all_gst_functions() {
     assert!(is_inter_state("29", "27"));
 
     // 10% trade discount on 10 * 1000 = 9000 taxable; 18% GST => CGST 810, SGST 810
-    let (taxable, cgst, sgst, igst, cess, total) = compute_line_gst(10.0, 1000.0, 10.0, 18.0, 0.0, false, true);
-    assert_approx(taxable, 9000.0, "Discounted taxable value");
-    assert_approx(cgst, 810.0, "Intra-state CGST");
-    assert_approx(sgst, 810.0, "Intra-state SGST");
-    assert_approx(igst, 0.0, "Intra-state IGST == 0");
+    let (taxable, cgst, sgst, igst, cess, total) = compute_line_gst(dec(10.0), dec(1000.0), dec(10.0), dec(18.0), Decimal::ZERO, false, true);
+    assert_approx(taxable, dec(9000.0), "Discounted taxable value");
+    assert_approx(cgst, dec(810.0), "Intra-state CGST");
+    assert_approx(sgst, dec(810.0), "Intra-state SGST");
+    assert_approx(igst, Decimal::ZERO, "Intra-state IGST == 0");
     assert_approx(total, taxable + cgst + sgst + igst + cess, "Line total conservation");
 
     let mut comp = create_blank_company("c_gst", "GST CA Corp", "Karnataka", "29", "29AABCG1234F1Z5");
@@ -369,56 +369,56 @@ fn verify_ca_gst_practical_problem_and_all_gst_functions() {
 
     let mut sal = make_voucher("s1", VoucherType::Sales, "INV-101", "2026-11-10", vec![]);
     sal.party_ledger_id = "b2b_cust".into();
-    sal.total_taxable = 100_000.0;
-    sal.total_cgst = 9_000.0;
-    sal.total_sgst = 9_000.0;
-    sal.grand_total = 118_000.0;
+    sal.total_taxable = dec(100_000.0);
+    sal.total_cgst = dec(9_000.0);
+    sal.total_sgst = dec(9_000.0);
+    sal.grand_total = dec(118_000.0);
     sal.items.push(VoucherItemLine {
         stock_item_id: "i1".into(),
         description: "Laptop".into(),
         hsn_sac: "8471".into(),
         godown: "Main".into(),
-        qty: 2.0,
+        qty: dec(2.0),
         unit: "NOS".into(),
-        rate: 50_000.0,
-        discount_pct: 0.0,
-        taxable_value: 100_000.0,
-        gst_rate: 18.0,
-        cgst: 9_000.0,
-        sgst: 9_000.0,
-        igst: 0.0,
-        cess: 0.0,
-        total: 118_000.0,
+        rate: dec(50_000.0),
+        discount_pct: Decimal::ZERO,
+        taxable_value: dec(100_000.0),
+        gst_rate: dec(18.0),
+        cgst: dec(9_000.0),
+        sgst: dec(9_000.0),
+        igst: Decimal::ZERO,
+        cess: Decimal::ZERO,
+        total: dec(118_000.0),
     });
 
     let hsn = build_hsn_summary(&sal);
     assert_eq!(hsn.len(), 1);
-    assert_approx(hsn[0].taxable_value, 100_000.0, "HSN summary taxable");
+    assert_approx(hsn[0].taxable_value, dec(100_000.0), "HSN summary taxable");
 
     let mut pur = make_voucher("p1", VoucherType::Purchase, "PINV-01", "2026-11-12", vec![]);
     pur.party_ledger_id = "inter_sup".into();
-    pur.total_taxable = 50_000.0;
-    pur.total_igst = 9_000.0;
-    pur.grand_total = 59_000.0;
+    pur.total_taxable = dec(50_000.0);
+    pur.total_igst = dec(9_000.0);
+    pur.grand_total = dec(59_000.0);
 
     comp.vouchers.extend([sal, pur]);
 
     let g1 = compute_gstr1(&comp, "2026-11");
     assert_eq!(g1.b2b_count, 1);
-    assert_approx(g1.b2b_taxable, 100_000.0, "GSTR-1 B2B taxable");
+    assert_approx(g1.b2b_taxable, dec(100_000.0), "GSTR-1 B2B taxable");
 
     let g3b = compute_gstr3b(&comp, "2026-11");
-    assert_approx(g3b.outward_cgst, 9_000.0, "GSTR-3B outward CGST");
-    assert_approx(g3b.itc_igst, 9_000.0, "GSTR-3B ITC IGST");
-    assert_approx(g3b.net_payable_cgst, (g3b.outward_cgst - g3b.itc_cgst).max(0.0), "Net CGST");
-    assert_approx(g3b.net_payable_sgst, (g3b.outward_sgst - g3b.itc_sgst).max(0.0), "Net SGST");
-    assert_approx(g3b.net_payable_igst, (g3b.outward_igst - g3b.itc_igst).max(0.0), "Net IGST");
+    assert_approx(g3b.outward_cgst, dec(9_000.0), "GSTR-3B outward CGST");
+    assert_approx(g3b.itc_igst, dec(9_000.0), "GSTR-3B ITC IGST");
+    assert_approx(g3b.net_payable_cgst, (g3b.outward_cgst - g3b.itc_cgst).max(Decimal::ZERO), "Net CGST");
+    assert_approx(g3b.net_payable_sgst, (g3b.outward_sgst - g3b.itc_sgst).max(Decimal::ZERO), "Net SGST");
+    assert_approx(g3b.net_payable_igst, (g3b.outward_igst - g3b.itc_igst).max(Decimal::ZERO), "Net IGST");
 
     let (irn, ack) = generate_mock_irn("29AABCG1234F1Z5", "INV-101", "2026-11-10");
     assert_eq!(irn.len(), 64);
     assert!(!ack.is_empty());
 
-    let words = amount_in_indian_words(12550075.50, "Rupees", "Paise");
+    let words = amount_in_indian_words(dec(12550075.50), "Rupees", "Paise");
     assert!(words.contains("Crore") && words.contains("Lakh") && words.contains("Paise"));
 }
 
@@ -441,8 +441,8 @@ fn verify_ca_brs_practical_problem_and_pdf() {
     let brs_before = compute_brs_summary(&comp, "l_bank");
     // Book balance = 100,000 - 15,000 + 25,000 = 110,000
     // Bank balance = 110,000 + 15,000 (unpresented) - 25,000 (uncredited) = 100,000
-    assert_approx(brs_before.balance_as_per_books, 110_000.0, "BRS book balance");
-    assert_approx(brs_before.balance_as_per_bank, 100_000.0, "BRS bank balance");
+    assert_approx(dec(brs_before.balance_as_per_books), dec(110_000.0), "BRS book balance");
+    assert_approx(dec(brs_before.balance_as_per_bank), dec(100_000.0), "BRS bank balance");
 
     let csv = "Date,Description,Instrument,Withdrawal,Deposit\n2026-11-06,NEFT Receipt,CHQ202,0,25000\n2026-11-10,SMS Bank Charges,CHG01,590,0\n";
     let mut rows = parse_bank_statement_csv(csv);
@@ -457,11 +457,11 @@ fn verify_ca_brs_practical_problem_and_pdf() {
 
     let brs_after = compute_brs_summary(&comp, "l_bank");
     let expected_bank = round2(
-        brs_after.balance_as_per_books
+        dec(brs_after.balance_as_per_books
             + brs_after.unpresented_cheques_add
-            - brs_after.uncredited_deposits_less,
+            - brs_after.uncredited_deposits_less),
     );
-    assert_approx(brs_after.balance_as_per_bank, expected_bank, "BRS linear identity after spot voucher");
+    assert_approx(dec(brs_after.balance_as_per_bank), expected_bank, "BRS linear identity after spot voucher");
 
     let tmp_pdf = std::env::temp_dir().join("ca_brs_test.pdf");
     export_brs_pdf(&tmp_pdf, &comp, &brs_after).unwrap();
@@ -483,7 +483,7 @@ fn verify_bill_allocation_partition_conservation() {
         reference_type: BillReferenceType::NewRef,
         credit_period_days: 30,
         due_date: "2026-01-31".into(),
-        amount: 10000.0,
+        amount: dec(10000.0),
         drcr: DrCr::Dr,
     });
     let mut v2 = make_voucher("v2", VoucherType::Sales, "INV-2", "2026-03-01", vec![]);
@@ -493,7 +493,7 @@ fn verify_bill_allocation_partition_conservation() {
         reference_type: BillReferenceType::NewRef,
         credit_period_days: 15,
         due_date: "2026-03-16".into(),
-        amount: 5000.0,
+        amount: dec(5000.0),
         drcr: DrCr::Dr,
     });
     comp.vouchers.extend([v1, v2]);
@@ -507,7 +507,7 @@ fn verify_bill_allocation_partition_conservation() {
         + summary.bucket_61_to_90
         + summary.bucket_beyond_90;
     assert_approx(summary.total_outstanding, bucket_sum, "Aging bucket partition sum");
-    assert_approx(summary.total_outstanding, 15000.0, "Total outstanding == 15000");
+    assert_approx(summary.total_outstanding, dec(15000.0), "Total outstanding == 15000");
 
     let recs = get_receivables_ageing_report(&comp, "2026-05-15");
     let pays = get_payables_ageing_report(&comp, "2026-05-15");
@@ -543,8 +543,8 @@ fn verify_ledger_statement_telescoping_sum() {
 #[test]
 fn verify_all_auxiliary_functions_and_exports() {
     // 1. Calculator
-    assert_approx(evaluate_accounting_expr("50000 + 18%").unwrap(), 59000.0, "Calc +18%");
-    assert_approx(evaluate_accounting_expr("50000 - 18%").unwrap(), 41000.0, "Calc -18%");
+    assert_approx(dec(evaluate_accounting_expr("50000 + 18%").unwrap()), dec(59000.0), "Calc +18%");
+    assert_approx(dec(evaluate_accounting_expr("50000 - 18%").unwrap()), dec(41000.0), "Calc -18%");
     assert_eq!(format_calc_result("1,000 + 18%"), "1180.00");
     assert!(evaluate_accounting_expr("100 / 0").is_err());
 
@@ -571,8 +571,8 @@ fn verify_all_auxiliary_functions_and_exports() {
     if let Some(v) = comp.vouchers.iter().find(|v| v.voucher_type == VoucherType::Sales) {
         for (idx, tpl) in [
             InvoiceTemplate::ClassicTaxInvoice,
-            InvoiceTemplate::TallyGoodsInvoice,
-            InvoiceTemplate::TallyServicesInvoice,
+            InvoiceTemplate::ClassicGoodsInvoice,
+            InvoiceTemplate::ClassicServicesInvoice,
         ]
         .iter()
         .enumerate()
@@ -597,11 +597,11 @@ fn verify_all_auxiliary_functions_and_exports() {
     // 3. PDF Text Parse -> Journal Conversion
     let sample_inv_text = "Tax Invoice\nInvoice No: INV-999\nDate: 2026-11-20\nBuyer: Acme Pvt Ltd\nGSTIN: 29AABCA1234F1Z5\nTaxable Value: 10000.00\nCGST: 900.00\nSGST: 900.00\nGrand Total: 11800.00";
     let parsed = parse_invoice_text(sample_inv_text);
-    assert_approx(parsed.grand_total, 11800.0, "Parsed invoice grand total");
+    assert_approx(dec(parsed.grand_total), dec(11800.0), "Parsed invoice grand total");
     let mut comp_clone = comp.clone();
     let jrn = convert_parsed_invoice_to_journal(&mut comp_clone, &parsed, true);
-    let dr_sum: f64 = jrn.entries.iter().filter(|e| e.drcr == DrCr::Dr).map(|e| e.amount).sum();
-    let cr_sum: f64 = jrn.entries.iter().filter(|e| e.drcr == DrCr::Cr).map(|e| e.amount).sum();
+    let dr_sum: Decimal = jrn.entries.iter().filter(|e| e.drcr == DrCr::Dr).map(|e| e.amount).sum();
+    let cr_sum: Decimal = jrn.entries.iter().filter(|e| e.drcr == DrCr::Cr).map(|e| e.amount).sum();
     assert_approx(dr_sum, cr_sum, "Converted journal voucher balanced");
 
     // 4. UPI URI & QR Bitmap + ColorImage
@@ -642,29 +642,29 @@ fn verify_indian_gst_tax_conservation_and_gstr3b() {
     assert!(validate_gstin("29AABCT1234F1Z5").is_ok());
     assert!(validate_gstin("INVALID123").is_err());
 
-    let (taxable, cgst, sgst, igst, cess, total) = compute_line_gst(10.0, 1000.0, 0.0, 18.0, 0.0, false, true);
-    assert_approx(taxable, 10000.0, "Taxable");
-    assert_approx(cgst, 900.0, "Intra-state CGST");
-    assert_approx(sgst, 900.0, "Intra-state SGST");
-    assert_approx(igst, 0.0, "Intra-state IGST == 0");
+    let (taxable, cgst, sgst, igst, cess, total) = compute_line_gst(dec(10.0), dec(1000.0), Decimal::ZERO, dec(18.0), Decimal::ZERO, false, true);
+    assert_approx(taxable, dec(10000.0), "Taxable");
+    assert_approx(cgst, dec(900.0), "Intra-state CGST");
+    assert_approx(sgst, dec(900.0), "Intra-state SGST");
+    assert_approx(igst, Decimal::ZERO, "Intra-state IGST == 0");
     assert_approx(total, taxable + cgst + sgst + igst + cess, "Line total conservation");
 
-    let (taxable2, cgst2, sgst2, igst2, _, total2) = compute_line_gst(10.0, 1000.0, 0.0, 18.0, 0.0, true, true);
-    assert_approx(cgst2, 0.0, "Inter-state CGST == 0");
-    assert_approx(sgst2, 0.0, "Inter-state SGST == 0");
-    assert_approx(igst2, 1800.0, "Inter-state IGST");
+    let (taxable2, cgst2, sgst2, igst2, _, total2) = compute_line_gst(dec(10.0), dec(1000.0), Decimal::ZERO, dec(18.0), Decimal::ZERO, true, true);
+    assert_approx(cgst2, Decimal::ZERO, "Inter-state CGST == 0");
+    assert_approx(sgst2, Decimal::ZERO, "Inter-state SGST == 0");
+    assert_approx(igst2, dec(1800.0), "Inter-state IGST");
     assert_approx(total2, taxable2 + igst2, "Inter-state total conservation");
 
     let ws = create_default_workspace();
     let comp = &ws.companies[0];
     let g1 = compute_gstr1(comp, "");
     let g3b = compute_gstr3b(comp, "");
-    assert_approx(g3b.net_payable_cgst, (g3b.outward_cgst - g3b.itc_cgst).max(0.0), "GSTR-3B CGST net payable invariant");
-    assert_approx(g3b.net_payable_sgst, (g3b.outward_sgst - g3b.itc_sgst).max(0.0), "GSTR-3B SGST net payable invariant");
-    assert_approx(g3b.net_payable_igst, (g3b.outward_igst - g3b.itc_igst).max(0.0), "GSTR-3B IGST net payable invariant");
+    assert_approx(g3b.net_payable_cgst, (g3b.outward_cgst - g3b.itc_cgst).max(Decimal::ZERO), "GSTR-3B CGST net payable invariant");
+    assert_approx(g3b.net_payable_sgst, (g3b.outward_sgst - g3b.itc_sgst).max(Decimal::ZERO), "GSTR-3B SGST net payable invariant");
+    assert_approx(g3b.net_payable_igst, (g3b.outward_igst - g3b.itc_igst).max(Decimal::ZERO), "GSTR-3B IGST net payable invariant");
     assert!(g1.b2b_count >= 1);
 
-    let words = amount_in_indian_words(12550075.50, "Rupees", "Paise");
+    let words = amount_in_indian_words(dec(12550075.50), "Rupees", "Paise");
     assert!(words.contains("Crore") && words.contains("Lakh") && words.contains("Paise"));
 }
 
@@ -673,8 +673,8 @@ fn verify_indian_gst_tax_conservation_and_gstr3b() {
 fn verify_calculator_audit_and_xml_invariants() {
     let base = 50000.0;
     let pct = 18.0;
-    assert_approx(evaluate_accounting_expr("50000 + 18%").unwrap(), base * (1.0 + pct / 100.0), "Base + pct%");
-    assert_approx(evaluate_accounting_expr("50000 - 18%").unwrap(), base * (1.0 - pct / 100.0), "Base - pct%");
+    assert_approx(dec(evaluate_accounting_expr("50000 + 18%").unwrap()), dec(base * (1.0 + pct / 100.0)), "Base + pct%");
+    assert_approx(dec(evaluate_accounting_expr("50000 - 18%").unwrap()), dec(base * (1.0 - pct / 100.0)), "Base - pct%");
     assert!(evaluate_accounting_expr("100 / 0").is_err());
 
     let mut comp = create_blank_company("c_aud", "Audit Corp", "Karnataka", "29", "29AABCA1234F1Z5");
@@ -707,60 +707,60 @@ fn verify_charts_ind_as_mathematical_invariants() {
         // 1. Balance Sheet segment conservation
         let asset_sum: f64 = dash.asset_segments.iter().map(|b| b.value).sum();
         let liab_sum: f64 = dash.liability_segments.iter().map(|b| b.value).sum();
-        assert_approx(asset_sum, fin.total_assets, &format!("{} BS asset chart sum", comp.name));
-        assert_approx(liab_sum, fin.total_liabilities, &format!("{} BS liability chart sum", comp.name));
+        assert_approx(dec(asset_sum), fin.total_assets, &format!("{} BS asset chart sum", comp.name));
+        assert_approx(dec(liab_sum), fin.total_liabilities, &format!("{} BS liability chart sum", comp.name));
 
         // 2. P&L bar consistency
-        assert_approx(dash.pl_bars[0].value, fin.sales_total, "P&L chart Sales");
-        assert_approx(dash.pl_bars[3].value, fin.gross_profit, "P&L chart Gross Profit");
-        assert_approx(dash.pl_bars[6].value, fin.net_profit, "P&L chart Net Profit");
+        assert_approx(dec(dash.pl_bars[0].value), fin.sales_total, "P&L chart Sales");
+        assert_approx(dec(dash.pl_bars[3].value), fin.gross_profit, "P&L chart Gross Profit");
+        assert_approx(dec(dash.pl_bars[6].value), fin.net_profit, "P&L chart Net Profit");
 
         // 3. Stock valuation chart conservation
         let stock_sum: f64 = dash.stock_bars.iter().map(|b| b.value).sum();
-        assert_approx(stock_sum, fin.closing_stock_value, &format!("{} Stock chart sum", comp.name));
+        assert_approx(dec(stock_sum), fin.closing_stock_value, &format!("{} Stock chart sum", comp.name));
 
         // 4. GST chart conservation
         for row in &dash.gst_rows {
             assert_approx(
-                row.net_payable,
-                (row.outward - row.itc).max(0.0),
+                dec(row.net_payable),
+                dec((row.outward - row.itc).max(0.0)),
                 &format!("{} GST {} net payable conservation", comp.name, row.head),
             );
         }
 
         // 5. Aging chart conservation
         let rec_sum: f64 = dash.receivables_aging_bars.iter().map(|b| b.value).sum();
-        let rec_expected: f64 = get_receivables_ageing_report(comp, "2026-11-30")
+        let rec_expected: Decimal = get_receivables_ageing_report(comp, "2026-11-30")
             .iter()
             .map(|r| r.total_outstanding)
             .sum();
-        assert_approx(rec_sum, rec_expected, "Receivables aging chart conservation");
+        assert_approx(dec(rec_sum), rec_expected, "Receivables aging chart conservation");
 
         let pay_sum: f64 = dash.payables_aging_bars.iter().map(|b| b.value).sum();
-        let pay_expected: f64 = get_payables_ageing_report(comp, "2026-11-30")
+        let pay_expected: Decimal = get_payables_ageing_report(comp, "2026-11-30")
             .iter()
             .map(|r| r.total_outstanding)
             .sum();
-        assert_approx(pay_sum, pay_expected, "Payables aging chart conservation");
+        assert_approx(dec(pay_sum), pay_expected, "Payables aging chart conservation");
 
         // 6. Monthly series conservation
         let monthly_sales: f64 = dash.monthly_series.iter().map(|m| m.sales).sum();
-        let active_sales: f64 = comp
+        let active_sales: Decimal = comp
             .vouchers
             .iter()
             .filter(|v| !v.is_optional && !v.is_cancelled && !v.is_post_dated && v.voucher_type == VoucherType::Sales)
             .map(|v| v.grand_total)
             .sum();
-        assert_approx(monthly_sales, active_sales, "Monthly sales series conservation");
+        assert_approx(dec(monthly_sales), active_sales, "Monthly sales series conservation");
 
         let monthly_pur: f64 = dash.monthly_series.iter().map(|m| m.purchases).sum();
-        let active_pur: f64 = comp
+        let active_pur: Decimal = comp
             .vouchers
             .iter()
             .filter(|v| !v.is_optional && !v.is_cancelled && !v.is_post_dated && v.voucher_type == VoucherType::Purchase)
             .map(|v| v.grand_total)
             .sum();
-        assert_approx(monthly_pur, active_pur, "Monthly purchases series conservation");
+        assert_approx(dec(monthly_pur), active_pur, "Monthly purchases series conservation");
     }
 }
 
@@ -815,4 +815,125 @@ fn verify_default_shortcuts_have_no_conflicts() {
             s.action_id
         );
     }
+}
+
+#[test]
+fn verify_full_company_erp_pipeline_and_sqlite_roundtrip() {
+    let mut ws = crate::sample_data::create_default_workspace();
+    let comp = ws.companies.iter_mut().find(|c| c.id == ws.active_company_id).expect("active demo company");
+
+    // Ensure every Phase 0-8 collection is populated for a real company pipeline.
+    assert!(!comp.partners.is_empty(), "Phase 0 partners missing");
+    assert!(!comp.product_templates.is_empty(), "Phase 0 product_templates missing");
+    assert!(!comp.product_variants.is_empty(), "Phase 0 product_variants missing");
+    assert!(!comp.uom_conversions.is_empty(), "Phase 0 uom_conversions missing");
+    assert!(!comp.product_packagings.is_empty(), "Phase 0 product_packagings missing");
+    assert!(!comp.scheduled_activities.is_empty(), "Phase 0 scheduled_activities missing");
+    assert!(!comp.chatter_messages.is_empty(), "Phase 0 chatter_messages missing");
+
+    // Phase 0: UoM conversion check (2 DOZ -> 24 NOS)
+    let conv_nos = tcraft_core::convert_qty(
+        Decimal::from(2),
+        "DOZ",
+        "NOS",
+        &comp.uom_categories,
+        &comp.uom_conversions,
+    )
+    .expect("DOZ -> NOS conversion");
+    assert_eq!(conv_nos, Decimal::from(24));
+
+    // Phase 1: Fixed assets, deferred schedules, exact Decimal loan EMI, Bill of Entry, GSTR-2B
+    assert!(!comp.fixed_assets.is_empty(), "Phase 1 fixed_assets missing");
+    assert!(!comp.deferred_schedules.is_empty(), "Phase 1 deferred_schedules missing");
+    assert!(!comp.loan_records.is_empty(), "Phase 1 loan_records missing");
+    assert_eq!(comp.loan_records[0].schedule.last().unwrap().closing_balance, Decimal::ZERO);
+    assert!(!comp.bills_of_entry.is_empty(), "Phase 1 bills_of_entry missing");
+    assert!(!comp.gstr2b_records.is_empty(), "Phase 1 gstr2b_records missing");
+
+    // Phase 2: Warehouse locations, pickings, lots, landed costs, reordering rules
+    assert!(!comp.stock_locations.is_empty(), "Phase 2 stock_locations missing");
+    assert!(!comp.stock_pickings.is_empty(), "Phase 2 stock_pickings missing");
+    assert!(!comp.stock_lots.is_empty(), "Phase 2 stock_lots missing");
+    assert!(!comp.landed_costs.is_empty(), "Phase 2 landed_costs missing");
+    assert!(!comp.reordering_rules.is_empty(), "Phase 2 reordering_rules missing");
+
+    // Phase 3: Purchase orders & agreements
+    assert!(!comp.purchase_orders.is_empty(), "Phase 3 purchase_orders missing");
+    assert!(!comp.purchase_agreements.is_empty(), "Phase 3 purchase_agreements missing");
+
+    // Phase 4: CRM stages/leads & Sales orders
+    assert!(!comp.crm_stages.is_empty(), "Phase 4 crm_stages missing");
+    assert!(!comp.crm_leads.is_empty(), "Phase 4 crm_leads missing");
+    assert!(!comp.sales_orders.is_empty(), "Phase 4 sales_orders missing");
+
+    // Phase 5: BoMs, work centers, MOs, maintenance & repair orders
+    assert!(!comp.boms.is_empty(), "Phase 5 boms missing");
+    assert!(!comp.work_centers.is_empty(), "Phase 5 work_centers missing");
+    assert!(!comp.manufacturing_orders.is_empty(), "Phase 5 manufacturing_orders missing");
+    assert!(!comp.maintenance_requests.is_empty(), "Phase 5 maintenance_requests missing");
+    assert!(!comp.repair_orders.is_empty(), "Phase 5 repair_orders missing");
+
+    // Phase 6: HR departments, employees, applicants, leaves, attendance, expenses, fleet
+    assert!(!comp.hr_departments.is_empty(), "Phase 6 hr_departments missing");
+    assert!(!comp.hr_employees.is_empty(), "Phase 6 hr_employees missing");
+    assert!(!comp.applicants.is_empty(), "Phase 6 applicants missing");
+    assert!(!comp.leave_requests.is_empty(), "Phase 6 leave_requests missing");
+    assert!(!comp.attendance_punches.is_empty(), "Phase 6 attendance_punches missing");
+    assert!(!comp.expense_claims.is_empty(), "Phase 6 expense_claims missing");
+    assert!(!comp.vehicle_contracts.is_empty(), "Phase 6 vehicle_contracts missing");
+
+    // Phase 7: Projects, tasks, timesheets, calendar, helpdesk, field service
+    assert!(!comp.projects.is_empty(), "Phase 7 projects missing");
+    assert!(!comp.project_tasks.is_empty(), "Phase 7 project_tasks missing");
+    assert!(!comp.timesheet_entries.is_empty(), "Phase 7 timesheet_entries missing");
+    assert!(!comp.calendar_events.is_empty(), "Phase 7 calendar_events missing");
+    assert!(!comp.helpdesk_tickets.is_empty(), "Phase 7 helpdesk_tickets missing");
+    assert!(!comp.field_service_orders.is_empty(), "Phase 7 field_service_orders missing");
+
+    // Phase 8: Mailing lists, contacts, email & SMS campaigns
+    assert!(!comp.mailing_lists.is_empty(), "Phase 8 mailing_lists missing");
+    assert!(!comp.mailing_contacts.is_empty(), "Phase 8 mailing_contacts missing");
+    assert!(!comp.email_campaigns.is_empty(), "Phase 8 email_campaigns missing");
+    assert!(!comp.sms_campaigns.is_empty(), "Phase 8 sms_campaigns missing");
+
+    // Simulate edits across phases and verify SQLite round-trip preserves them + Trial Balance Dr == Cr
+    let orig_partner_name = comp.partners[0].name.clone();
+    comp.partners[0].name = format!("{} (Edited)", orig_partner_name);
+    comp.crm_leads[0].expected_revenue += Decimal::from(50_000);
+    comp.purchase_orders[0].expected_date = "2026-12-29".into();
+    comp.project_tasks[0].title = "Pipeline Verified Task".into();
+    comp.work_centers[0].cost_per_hour += Decimal::from(100);
+    comp.vehicle_contracts[0].odometer_km += 250;
+
+    let edited_partner = comp.partners[0].name.clone();
+    let edited_rev = comp.crm_leads[0].expected_revenue;
+    let edited_wc_rate = comp.work_centers[0].cost_per_hour;
+    let edited_odo = comp.vehicle_contracts[0].odometer_km;
+
+    // Verify Trial Balance equality
+    let fin = compute_financials(comp, false);
+    assert!(
+        (fin.total_closing_dr - fin.total_closing_cr).abs() <= Decimal::new(1, 2),
+        "Trial balance mismatch: Dr={} Cr={}",
+        fin.total_closing_dr,
+        fin.total_closing_cr
+    );
+
+    // SQLite save & reload round-trip
+    let db_path = std::env::temp_dir().join("tcraft_full_pipeline_test.sqlite");
+    let _ = std::fs::remove_file(&db_path);
+    crate::sqlite_store::save_workspace_to_sqlite(&db_path, &ws).expect("save sqlite");
+    let loaded = crate::sqlite_store::load_workspace_from_sqlite(&db_path)
+        .expect("load sqlite")
+        .expect("workspace present");
+    let lcomp = loaded.companies.iter().find(|c| c.id == loaded.active_company_id).expect("loaded company");
+
+    assert_eq!(lcomp.partners[0].name, edited_partner);
+    assert_eq!(lcomp.crm_leads[0].expected_revenue, edited_rev);
+    assert_eq!(lcomp.purchase_orders[0].expected_date, "2026-12-29");
+    assert_eq!(lcomp.project_tasks[0].title, "Pipeline Verified Task");
+    assert_eq!(lcomp.work_centers[0].cost_per_hour, edited_wc_rate);
+    assert_eq!(lcomp.vehicle_contracts[0].odometer_km, edited_odo);
+
+    let _ = std::fs::remove_file(&db_path);
 }
