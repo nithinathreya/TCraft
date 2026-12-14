@@ -297,6 +297,9 @@ fn verify_ind_as_2_inventory_weighted_average_and_conservation() {
         igst: Decimal::ZERO,
         cess: Decimal::ZERO,
         total: dec(16520.0),
+        actual_qty: None,
+        dest_godown: String::new(),
+        is_mrp_inclusive: false,
     });
     pur.items.push(VoucherItemLine {
         stock_item_id: "item_1".into(),
@@ -314,6 +317,9 @@ fn verify_ind_as_2_inventory_weighted_average_and_conservation() {
         igst: Decimal::ZERO,
         cess: Decimal::ZERO,
         total: dec(30680.0),
+        actual_qty: None,
+        dest_godown: String::new(),
+        is_mrp_inclusive: false,
     });
 
     let mut sal = make_voucher("v_s", VoucherType::Sales, "SAL-1", "2026-11-05", vec![]);
@@ -333,6 +339,9 @@ fn verify_ind_as_2_inventory_weighted_average_and_conservation() {
         igst: Decimal::ZERO,
         cess: Decimal::ZERO,
         total: dec(22656.0),
+        actual_qty: None,
+        dest_godown: String::new(),
+        is_mrp_inclusive: false,
     });
 
     comp.vouchers.extend([pur, sal]);
@@ -389,6 +398,9 @@ fn verify_ca_gst_practical_problem_and_all_gst_functions() {
         igst: Decimal::ZERO,
         cess: Decimal::ZERO,
         total: dec(118_000.0),
+        actual_qty: None,
+        dest_godown: String::new(),
+        is_mrp_inclusive: false,
     });
 
     let hsn = build_hsn_summary(&sal);

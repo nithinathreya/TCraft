@@ -1807,6 +1807,8 @@ pub fn create_blank_company(id: &str, name: &str, state: &str, state_code: &str,
         tcinventory: tcraft_tcinventory::TcInventoryWorkspace::seeded_demo(),
         tcproject: tcraft_tcproject::TcProjectWorkspace::seeded_demo(),
         invoice_branding: crate::models::InvoiceBrandingConfig::default(),
+        cost_categories: Vec::new(),
+        cost_centre_classes: Vec::new(),
     }
 }
 
@@ -2068,6 +2070,9 @@ pub fn create_default_workspace() -> WorkspaceData {
                 igst: Decimal::ZERO,
                 cess: Decimal::ZERO,
                 total: dec(160_480.0),
+                actual_qty: None,
+                dest_godown: String::new(),
+                is_mrp_inclusive: false,
             },
         ],
         total_taxable: dec(136_000.0),
@@ -2136,6 +2141,9 @@ pub fn create_default_workspace() -> WorkspaceData {
                 igst: dec(4_410.0),
                 cess: Decimal::ZERO,
                 total: dec(28_910.0),
+                actual_qty: None,
+                dest_godown: String::new(),
+                is_mrp_inclusive: false,
             },
         ],
         total_taxable: dec(24_500.0),
@@ -2204,6 +2212,9 @@ pub fn create_default_workspace() -> WorkspaceData {
                 igst: Decimal::ZERO,
                 cess: Decimal::ZERO,
                 total: dec(122_720.0),
+                actual_qty: None,
+                dest_godown: String::new(),
+                is_mrp_inclusive: false,
             },
         ],
         total_taxable: dec(104_000.0),
@@ -2331,6 +2342,12 @@ pub fn create_default_workspace() -> WorkspaceData {
         entity_id: "INV/26-27/001".into(),
         summary: "Created GST Sales Invoice Rs. 160,480.00".into(),
         user: "admin".into(),
+        version: 1,
+        before_snapshot: std::collections::BTreeMap::new(),
+        after_snapshot: std::collections::BTreeMap::from([
+            ("voucher_number".into(), "INV/26-27/001".into()),
+            ("grand_total".into(), "160480.00".into()),
+        ]),
     });
 
     let mut c2 = create_blank_company(

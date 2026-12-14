@@ -1237,6 +1237,88 @@ pub fn run_chunked_migration_step(
     })
 }
 
+const DB_ENC_MAGIC: &[u8; 9] = b"TCRAFTDB1";
+
+/// Encrypts raw SQLite DB bytes at rest using AES-256-GCM (key derived via SHA-256).
+pub fn encrypt_db_bytes(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
+    use aes_gcm::{
+        aead::{Aead, KeyInit},
+        Aes256Gcm, Nonce,
+    };
+    use sha2::{Digest, Sha256};
+
+    if passphrase.trim().is_empty() {
+        return Err("Passphrase cannot be empty for DB encryption.".to_string());
+    }
+    let key_hash = Sha256::digest(passphrase.as_bytes());
+    let cipher = Aes256Gcm::new_from_slice(&key_hash)
+        .map_err(|e| format!("AES-256-GCM init error: {e}"))?;
+    // Derive unique 12-byte nonce from timestamp + plaintext hash (no external rand crate needed)
+    let mut nonce_hasher = Sha256::new();
+    nonce_hasher.update(chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0).to_le_bytes());
+    nonce_hasher.update(plaintext);
+    let nonce_bytes = &nonce_hasher.finalize()[..12];
+    let nonce = Nonce::from_slice(nonce_bytes);
+
+    let ciphertext = cipher
+        .encrypt(nonce, plaintext)
+        .map_err(|e| format!("DB encryption failed: {e}"))?;
+    let mut out = Vec::with_capacity(DB_ENC_MAGIC.len() + 12 + ciphertext.len());
+    out.extend_from_slice(DB_ENC_MAGIC);
+    out.extend_from_slice(nonce_bytes);
+    out.extend_from_slice(&ciphertext);
+    Ok(out)
+}
+
+/// Decrypts AES-256-GCM encrypted SQLite DB bytes and verifies authentication tag.
+#[allow(dead_code)]
+pub fn decrypt_db_bytes(blob: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
+    use aes_gcm::{
+        aead::{Aead, KeyInit},
+        Aes256Gcm, Nonce,
+    };
+    use sha2::{Digest, Sha256};
+
+    let min_len = DB_ENC_MAGIC.len() + 12;
+    if blob.len() < min_len || &blob[..DB_ENC_MAGIC.len()] != DB_ENC_MAGIC {
+        return Err("Invalid or unencrypted TCraft DB archive header.".to_string());
+    }
+    let key_hash = Sha256::digest(passphrase.as_bytes());
+    let cipher = Aes256Gcm::new_from_slice(&key_hash)
+        .map_err(|e| format!("AES-256-GCM init error: {e}"))?;
+    let nonce = Nonce::from_slice(&blob[DB_ENC_MAGIC.len()..min_len]);
+    cipher
+        .decrypt(nonce, &blob[min_len..])
+        .map_err(|_| "DB decryption failed (wrong passphrase or tampered ciphertext).".to_string())
+}
+
+/// Reads `src_db` and writes an AES-256-GCM encrypted at-rest archive to `dst_enc`.
+pub fn encrypt_sqlite_db_at_rest(src_db: &Path, dst_enc: &Path, passphrase: &str) -> Result<usize, String> {
+    let raw = fs::read(src_db).map_err(|e| format!("Failed to read SQLite DB: {e}"))?;
+    let enc = encrypt_db_bytes(&raw, passphrase)?;
+    fs::write(dst_enc, &enc).map_err(|e| format!("Failed to write encrypted DB: {e}"))?;
+    Ok(enc.len())
+}
+
+#[cfg(test)]
+mod db_encryption_tests {
+    use super::*;
+
+    #[test]
+    fn test_db_at_rest_aes256_gcm_roundtrip_and_tamper() {
+        let sample = b"SQLite format 3\0mock-ledger-data-12345";
+        let enc = encrypt_db_bytes(sample, "super-secret-pass").expect("encrypt");
+        assert!(enc.starts_with(DB_ENC_MAGIC));
+        let dec = decrypt_db_bytes(&enc, "super-secret-pass").expect("decrypt");
+        assert_eq!(dec, sample);
+        assert!(decrypt_db_bytes(&enc, "wrong-pass").is_err());
+        let mut tampered = enc.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xFF;
+        assert!(decrypt_db_bytes(&tampered, "super-secret-pass").is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1434,6 +1516,9 @@ mod tests {
                 igst: crate::models::Decimal::ZERO,
                 cess: crate::models::Decimal::ZERO,
                 total: crate::models::dec(11800.0),
+                actual_qty: None,
+                dest_godown: String::new(),
+                is_mrp_inclusive: false,
             }],
             total_taxable: crate::models::dec(10000.0),
             total_cgst: crate::models::dec(900.0),
@@ -1470,6 +1555,9 @@ mod tests {
             entity_id: "v_test_db".into(),
             summary: "Created DB-INV-001".into(),
             user: "admin".into(),
+            version: 1,
+        before_snapshot: std::collections::BTreeMap::new(),
+            after_snapshot: std::collections::BTreeMap::from([("voucher_number".into(), "DB-INV-001".into())]),
         });
 
         // 3. Save to SQLite, reload from SQLite, export to JSON, and re-import from JSON

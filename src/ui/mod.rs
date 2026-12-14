@@ -1407,6 +1407,9 @@ impl TCraftApp {
             VoucherType::Journal => "JRN",
             VoucherType::CreditNote => "CN",
             VoucherType::DebitNote => "DN",
+            VoucherType::ReversingJournal => "REV",
+            VoucherType::Memorandum => "MEMO",
+            VoucherType::ManufacturingJournal => "MFG",
             _ => "VCH",
         };
         let num = format!("{}/26-27/{:03}", prefix, count);
@@ -1465,6 +1468,9 @@ impl TCraftApp {
                     igst: Decimal::ZERO,
                     cess: Decimal::ZERO,
                     total: Decimal::ZERO,
+                    actual_qty: None,
+                    dest_godown: String::new(),
+                    is_mrp_inclusive: false,
                 });
             }
         } else {
@@ -1623,7 +1629,7 @@ impl TCraftApp {
                 .find(|u| Some(&u.id) == self.logged_in_user_id.as_ref())
                 .map(|u| u.role == UserRole::Admin)
                 .unwrap_or(true);
-            if !v.is_optional && !v.is_proforma {
+            if !v.is_optional && !v.is_proforma && v.voucher_type.affects_accounts() {
                 if let Err(msg) = tcraft_accounting::check_lock_dates(
                     comp.lock_date_all.as_deref(),
                     comp.lock_date_tax.as_deref(),
@@ -1653,10 +1659,22 @@ impl TCraftApp {
         let v_amt = v.grand_total;
         let v_id = v.id.clone();
 
+        let mut after_snap = std::collections::BTreeMap::new();
+        after_snap.insert("voucher_number".into(), v_num.clone());
+        after_snap.insert("date".into(), v.date.clone());
+        after_snap.insert("grand_total".into(), v_amt.round_dp(2).to_string());
+        after_snap.insert("narration".into(), v.narration.clone());
+        let mut before_snap = std::collections::BTreeMap::new();
+
         {
             let comp = self.active_company_mut();
             if let Some(eid) = edit_id {
                 if let Some(pos) = comp.vouchers.iter().position(|x| x.id == eid) {
+                    let prev = &comp.vouchers[pos];
+                    before_snap.insert("voucher_number".into(), prev.voucher_number.clone());
+                    before_snap.insert("date".into(), prev.date.clone());
+                    before_snap.insert("grand_total".into(), prev.grand_total.round_dp(2).to_string());
+                    before_snap.insert("narration".into(), prev.narration.clone());
                     comp.vouchers[pos] = v;
                 }
             } else {
@@ -1670,6 +1688,9 @@ impl TCraftApp {
                     entity_id: v_num.clone(),
                     summary: format!("Saved {} Rs. {:.2}", v_num, v_amt),
                     user: comp.security.admin_username.clone(),
+                    version: 1,
+                    before_snapshot: before_snap,
+                    after_snapshot: after_snap,
                 });
             }
         }
@@ -2825,6 +2846,18 @@ impl TCraftApp {
                     self.navigate(Screen::GstReturns);
                     ui.close_menu();
                 }
+                if ui.button("🔍 GSTR-2B Reconcile & Composition / RCM").clicked() {
+                    self.navigate(Screen::Gstr2bReconcile);
+                    ui.close_menu();
+                }
+                if ui.button("🧾 GST Portal JSON, IMS & Joint Cancel").clicked() {
+                    self.navigate(Screen::ParityGstCompliance);
+                    ui.close_menu();
+                }
+                if ui.button("💳 e-Payment Batches, Cheque Print & TDS FVU").clicked() {
+                    self.navigate(Screen::ParityBankingStatutory);
+                    ui.close_menu();
+                }
                 if ui.button("📑 TDS, TCS, Budgets & Job Costing").clicked() {
                     self.navigate(Screen::ErpCompliance);
                     ui.close_menu();
@@ -3644,6 +3677,18 @@ impl TCraftApp {
                                 if ui.button("🇮🇳 GST Reports (GSTR-1, GSTR-3B, HSN, e-Invoice)").clicked() {
                                     this.navigate(Screen::GstReturns);
                                 }
+                                if ui.button("🔍 GSTR-2B Reconcile & Composition / RCM").clicked() {
+                                    this.navigate(Screen::Gstr2bReconcile);
+                                }
+                                if ui.button("🧾 GST Portal JSON, IMS & Joint Cancel").clicked() {
+                                    this.navigate(Screen::ParityGstCompliance);
+                                }
+                                if ui.button("🧮 Accounting Hub (Classes, Scenarios, Sch III, Cost, Forex)").clicked() {
+                                    this.navigate(Screen::ParityAccounting);
+                                }
+                                if ui.button("💳 Bank Batches, CTS Cheque & TDS FVU").clicked() {
+                                    this.navigate(Screen::ParityBankingStatutory);
+                                }
                                 if ui.button("📐 Ratio Analysis & Group Company Consolidation").clicked() {
                                     this.navigate(Screen::RatioAnalysis);
                                 }
@@ -3726,6 +3771,7 @@ impl TCraftApp {
             ui.checkbox(&mut self.draft_voucher.is_post_dated, "Ctrl+T: Post-Dated");
             ui.checkbox(&mut self.draft_voucher.is_optional, "Ctrl+L: Optional");
             ui.checkbox(&mut self.draft_voucher.is_proforma, "Pro-Forma");
+            ui.checkbox(&mut self.draft_voucher.allow_zero_valued, "Zero-Valued");
             if let Some(eid) = self.editing_voucher_id.clone() {
                 if ui.button("↩ Reverse Entry").clicked() {
                     let rev_date = self.active_date.clone();
@@ -3743,6 +3789,72 @@ impl TCraftApp {
                     }
                 }
             }
+        });
+        let gst_regs = self.active_company().gst_registrations.clone();
+        if !gst_regs.is_empty()
+            || matches!(
+                self.draft_voucher.voucher_type,
+                VoucherType::CreditNote | VoucherType::DebitNote | VoucherType::Receipt | VoucherType::Sales
+            )
+        {
+            ui.horizontal_wrapped(|ui| {
+                if !gst_regs.is_empty() {
+                    let sel_lbl = self
+                        .draft_voucher
+                        .gstin_id
+                        .as_deref()
+                        .and_then(|gid| gst_regs.iter().find(|g| g.id == gid))
+                        .map(|g| format!("{} ({})", g.state, g.gstin))
+                        .unwrap_or_else(|| "Default GSTIN".to_string());
+                    egui::ComboBox::from_id_salt("vch_gstin_reg_combo")
+                        .selected_text(sel_lbl)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.draft_voucher.gstin_id, None, "Default GSTIN");
+                            for g in &gst_regs {
+                                ui.selectable_value(
+                                    &mut self.draft_voucher.gstin_id,
+                                    Some(g.id.clone()),
+                                    format!("{} ({})", g.state, g.gstin),
+                                );
+                            }
+                        });
+                }
+                if matches!(self.draft_voucher.voucher_type, VoucherType::CreditNote | VoucherType::DebitNote) {
+                    ui.label("Orig Inv:");
+                    ui.add(egui::TextEdit::singleline(&mut self.draft_voucher.original_invoice_no).hint_text("INV/26-27/001").desired_width(110.0));
+                    ui.label("Orig Date:");
+                    ui.add(egui::TextEdit::singleline(&mut self.draft_voucher.original_invoice_date).hint_text("YYYY-MM-DD").desired_width(90.0));
+                    egui::ComboBox::from_id_salt("vch_cdnr_reason_combo")
+                        .selected_text(if self.draft_voucher.cdnr_reason_code.is_empty() {
+                            "CDNR Reason"
+                        } else {
+                            self.draft_voucher.cdnr_reason_code.as_str()
+                        })
+                        .show_ui(ui, |ui| {
+                            for r in [
+                                "01-Sales Return",
+                                "02-Post Sale Discount",
+                                "03-Deficiency in Services",
+                                "04-Correction in Invoice",
+                                "05-Change in POS",
+                                "06-Finalization",
+                                "07-Others",
+                            ] {
+                                ui.selectable_value(&mut self.draft_voucher.cdnr_reason_code, r.to_string(), r);
+                            }
+                        });
+                }
+                if self.draft_voucher.voucher_type == VoucherType::Receipt {
+                    ui.checkbox(&mut self.draft_voucher.is_advance_receipt_11a, "Adv Receipt (11A)");
+                }
+                if self.draft_voucher.voucher_type == VoucherType::Sales {
+                    ui.checkbox(&mut self.draft_voucher.is_advance_adjusted_11b, "Adv Adjusted (11B)");
+                    ui.label("ECO Sec 9(5) GSTIN:");
+                    ui.add(egui::TextEdit::singleline(&mut self.draft_voucher.eco_sec_9_5_gstin).hint_text("Optional 15-char").desired_width(130.0));
+                }
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
             if self.draft_voucher.voucher_type == VoucherType::Sales && self.draft_voucher.grand_total > Decimal::ZERO {
                 if ui.button("🔗 Send Payment Link").clicked() {
                     use tcraft_accounting::PaymentProvider;
@@ -4024,6 +4136,9 @@ impl TCraftApp {
                         igst: Decimal::ZERO,
                         cess: Decimal::ZERO,
                         total: Decimal::ZERO,
+                        actual_qty: None,
+                        dest_godown: String::new(),
+                        is_mrp_inclusive: false,
                     });
                     changed = true;
                 }
@@ -9476,6 +9591,11 @@ impl TCraftApp {
                                 tax_amount: tax,
                                 is_tcs: self.tds_is_tcs,
                                 settled: false,
+                                challan_no: String::new(),
+                                bsr_code: String::new(),
+                                challan_date: String::new(),
+                                sec_197_ldc_cert_no: String::new(),
+                                sec_197_ldc_rate_pct: None,
                             };
                             self.active_company_mut().tds_tcs_entries.push(entry);
                             self.persist();

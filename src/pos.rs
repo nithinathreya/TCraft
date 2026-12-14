@@ -340,6 +340,9 @@ pub fn post_pos_sale_voucher(
                 igst,
                 cess,
                 total: line_total,
+                actual_qty: None,
+                dest_godown: String::new(),
+                is_mrp_inclusive: false,
             }
         })
         .collect();
@@ -400,6 +403,10 @@ pub fn post_pos_sale_voucher(
 
     company.vouchers.push(v.clone());
     if company.security.edit_log_enabled {
+        let mut after_snapshot = std::collections::BTreeMap::new();
+        after_snapshot.insert("voucher_number".into(), v_no.clone());
+        after_snapshot.insert("grand_total".into(), totals.grand_total.round_dp(2).to_string());
+        after_snapshot.insert("party".into(), party_name.to_string());
         company.edit_logs.push(EditLogEntry {
             timestamp: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string(),
             action: "Created".into(),
@@ -407,6 +414,9 @@ pub fn post_pos_sale_voucher(
             entity_id: v.id.clone(),
             summary: format!("POS Bill {} for ₹ {:.2} ({})", v_no, totals.grand_total, party_name),
             user: cashier.to_string(),
+            version: 1,
+        before_snapshot: std::collections::BTreeMap::new(),
+            after_snapshot,
         });
     }
 

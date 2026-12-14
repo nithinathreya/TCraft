@@ -35,7 +35,29 @@ impl PdfBuilder {
         self.add_object(obj)
     }
 
+    fn add_raw_rgb(&mut self, width: u32, height: u32, rgb: &[u8]) -> usize {
+        let mut obj = format!(
+            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+            width,
+            height,
+            rgb.len()
+        )
+        .into_bytes();
+        obj.extend_from_slice(rgb);
+        obj.extend_from_slice(b"\nendstream");
+        self.add_object(obj)
+    }
+
     fn build_single_page(&mut self, content_stream: &str, qr_obj_id: Option<usize>) -> Vec<u8> {
+        self.build_single_page_with_xobjects(content_stream, qr_obj_id, None)
+    }
+
+    fn build_single_page_with_xobjects(
+        &mut self,
+        content_stream: &str,
+        qr_obj_id: Option<usize>,
+        logo_obj_id: Option<usize>,
+    ) -> Vec<u8> {
         let font_reg = self.add_object(
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
                 .to_vec(),
@@ -56,10 +78,17 @@ impl PdfBuilder {
         content_obj.extend_from_slice(b"\nendstream");
         let content_id = self.add_object(content_obj);
 
-        let xobj_str = if let Some(qid) = qr_obj_id {
-            format!("/XObject << /QR {} 0 R >>", qid)
-        } else {
+        let mut xobjs = Vec::new();
+        if let Some(qid) = qr_obj_id {
+            xobjs.push(format!("/QR {} 0 R", qid));
+        }
+        if let Some(lid) = logo_obj_id {
+            xobjs.push(format!("/LOGO {} 0 R", lid));
+        }
+        let xobj_str = if xobjs.is_empty() {
             String::new()
+        } else {
+            format!("/XObject << {} >>", xobjs.join(" "))
         };
 
         let pages_id = self.objects.len() + 2;
@@ -202,7 +231,14 @@ pub fn export_invoice_pdf(
         }
     });
 
+    let logo_obj_id = load_logo_rgb(&company.invoice_branding.logo_png_path)
+        .map(|(w, h, rgb)| builder.add_raw_rgb(w, h, &rgb));
+
     let mut s = String::new();
+    apply_watermark(&mut s, &company.invoice_branding.watermark_text);
+    if logo_obj_id.is_some() {
+        s.push_str("q 56 0 0 36 492 762 cm /LOGO Do Q\n");
+    }
     let (accent_r, accent_g, accent_b) = match template {
         InvoiceTemplate::ClassicTaxInvoice => (0.10, 0.22, 0.38),
         InvoiceTemplate::ModernMinimal => (0.24, 0.28, 0.65),
@@ -640,10 +676,41 @@ pub fn export_invoice_pdf(
         draw_text(&mut s, "F2", 7.5, 326.0, 66.0, "Scan & Pay (UPI)");
     }
 
+    if company.invoice_branding.show_prev_curr_balance {
+        let prev_bal = party
+            .map(|p| crate::accounting::ledger_closing_balance(company, p).0)
+            .unwrap_or(crate::models::Decimal::ZERO);
+        let curr_bal = (prev_bal + voucher.grand_total).round_dp(2);
+        s.push_str("0.94 0.96 0.99 rg 0.5 w\n");
+        draw_rect(&mut s, 46.0, 174.0, 260.0, 22.0, true, true);
+        s.push_str("0 0 0 rg\n");
+        draw_text(
+            &mut s,
+            "F1",
+            7.2,
+            52.0,
+            182.0,
+            &format!(
+                "Prev Bal: Rs.{:.2}  |  This Inv: Rs.{:.2}  |  Curr Bal: Rs.{:.2}",
+                prev_bal, voucher.grand_total, curr_bal
+            ),
+        );
+    }
     draw_text(&mut s, "F1", 8.0, 430.0, 158.0, &format!("For {}", truncate(&company.name, 22)));
+    apply_dsc_badge(&mut s, company, 430.0, 82.0);
+    if !company.invoice_branding.terms_and_conditions.trim().is_empty() {
+        draw_text(
+            &mut s,
+            "F1",
+            6.5,
+            46.0,
+            52.0,
+            &format!("Terms: {}", truncate(company.invoice_branding.terms_and_conditions.trim(), 96)),
+        );
+    }
     draw_text(&mut s, "F2", 8.5, 440.0, 68.0, "Authorised Signatory");
 
-    let pdf_bytes = builder.build_single_page(&s, qr_obj_id);
+    let pdf_bytes = builder.build_single_page_with_xobjects(&s, qr_obj_id, logo_obj_id);
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create PDF folder: {}", e))?;
@@ -683,7 +750,14 @@ fn export_classic_style_invoice_pdf(
         }
     });
 
+    let logo_obj_id = load_logo_rgb(&company.invoice_branding.logo_png_path)
+        .map(|(w, h, rgb)| builder.add_raw_rgb(w, h, &rgb));
+
     let mut s = String::new();
+    apply_watermark(&mut s, &company.invoice_branding.watermark_text);
+    if logo_obj_id.is_some() {
+        s.push_str("q 48 0 0 30 242 742 cm /LOGO Do Q\n");
+    }
     // 1. Blue top banner ("Invoice")
     s.push_str("0.35 0.56 0.78 rg 0 0 0 RG 0.6 w\n");
     draw_rect(&mut s, 36.0, 782.0, 523.0, 24.0, true, true);
@@ -907,6 +981,7 @@ fn export_classic_style_invoice_pdf(
     draw_text(&mut s, "F1", 7.0, 42.0, decl_y + 7.0, "goods/services described and all particulars are true and correct.");
 
     draw_text(&mut s, "F2", 8.0, 304.0, decl_y + 40.0, &format!("for {}", truncate(&company.name, 34)));
+    apply_dsc_badge(&mut s, company, 425.0, decl_y + 18.0);
     draw_text(&mut s, "F1", 7.5, 42.0, decl_y - 12.0, "Customer's Seal and Signature");
     draw_text(&mut s, "F2", 8.0, 445.0, decl_y + 8.0, "Authorised Signatory");
 
@@ -920,7 +995,7 @@ fn export_classic_style_invoice_pdf(
         s.push_str("q 64 0 0 64 310 150 cm /QR Do Q\n");
     }
 
-    let pdf_bytes = builder.build_single_page(&s, qr_obj_id);
+    let pdf_bytes = builder.build_single_page_with_xobjects(&s, qr_obj_id, logo_obj_id);
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create PDF folder: {}", e))?;
@@ -1022,5 +1097,254 @@ pub fn export_financial_report_pdf(
     let mut f = File::create(path).map_err(|e| format!("Failed to create PDF: {}", e))?;
     f.write_all(&pdf_bytes)
         .map_err(|e| format!("Failed to write PDF: {}", e))?;
+    Ok(())
+}
+
+fn load_logo_rgb(logo_path: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let trimmed = logo_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let img = image::open(trimmed).ok()?.to_rgb8();
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some((w, h, img.into_raw()))
+}
+
+fn apply_watermark(s: &mut String, watermark_text: &str) {
+    let wm = watermark_text.trim();
+    if wm.is_empty() {
+        return;
+    }
+    // Diagonal faint gray watermark across A4 page center (cos 45° ≈ 0.707, sin 45° ≈ 0.707)
+    s.push_str(&format!(
+        "q 0.88 0.88 0.88 rg BT /F2 42 Tf 0.707 0.707 -0.707 0.707 145 310 Tm ({}) Tj ET Q\n",
+        pdf_escape(wm)
+    ));
+}
+
+fn apply_dsc_badge(s: &mut String, company: &Company, x: f32, y: f32) {
+    let signer = company.invoice_branding.dsc_signer_name.trim();
+    let pfx = company.invoice_branding.dsc_pfx_path.trim();
+    if signer.is_empty() && pfx.is_empty() {
+        return;
+    }
+    s.push_str("0.10 0.45 0.25 RG 0.6 w\n");
+    draw_rect(s, x - 4.0, y - 4.0, 128.0, 38.0, false, true);
+    s.push_str("0.10 0.45 0.25 rg\n");
+    draw_text(s, "F2", 7.0, x, y + 22.0, "DIGITALLY SIGNED (DSC)");
+    s.push_str("0 0 0 rg\n");
+    if !signer.is_empty() {
+        draw_text(s, "F1", 7.0, x, y + 11.0, &format!("Signer: {}", truncate(signer, 20)));
+    }
+    if !pfx.is_empty() {
+        let cert_name = Path::new(pfx)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("certificate.pfx");
+        draw_text(s, "F1", 6.0, x, y + 2.0, &format!("Cert: {}", truncate(cert_name, 22)));
+    }
+}
+
+/// Renders a dedicated Purchase Order (PO) PDF with logo, watermark, DSC badge & line items.
+#[allow(clippy::too_many_arguments)]
+pub fn export_purchase_order_pdf(
+    path: &Path,
+    company: &Company,
+    po_number: &str,
+    po_date: &str,
+    vendor_name: &str,
+    vendor_gstin: &str,
+    lines: &[(String, String, crate::models::Decimal, crate::models::Decimal, crate::models::Decimal)],
+    terms: &str,
+) -> Result<(), String> {
+    let mut builder = PdfBuilder::new();
+    let logo_obj_id = load_logo_rgb(&company.invoice_branding.logo_png_path)
+        .map(|(w, h, rgb)| builder.add_raw_rgb(w, h, &rgb));
+
+    let mut s = String::new();
+    apply_watermark(&mut s, &company.invoice_branding.watermark_text);
+    if logo_obj_id.is_some() {
+        s.push_str("q 56 0 0 36 492 762 cm /LOGO Do Q\n");
+    }
+
+    // Banner
+    s.push_str("0.14 0.25 0.42 rg\n");
+    draw_rect(&mut s, 36.0, 748.0, 523.0, 58.0, true, false);
+    s.push_str("1 1 1 rg\n");
+    draw_text(&mut s, "F2", 15.0, 48.0, 786.0, "PURCHASE ORDER");
+    draw_text(&mut s, "F1", 9.0, 48.0, 768.0, &company.name);
+    draw_text(
+        &mut s,
+        "F1",
+        8.0,
+        48.0,
+        756.0,
+        &format!("GSTIN: {} | State: {} ({})", company.features.gstin, company.state, company.state_code),
+    );
+    s.push_str("0 0 0 rg\n");
+
+    // PO Meta + Vendor
+    draw_text(&mut s, "F2", 9.5, 42.0, 722.0, &format!("PO Number: {po_number}"));
+    draw_text(&mut s, "F1", 9.0, 42.0, 708.0, &format!("PO Date: {po_date}"));
+    draw_text(&mut s, "F2", 9.5, 300.0, 722.0, &format!("Vendor: {}", truncate(vendor_name, 34)));
+    draw_text(&mut s, "F1", 8.5, 300.0, 708.0, &format!("Vendor GSTIN: {vendor_gstin}"));
+
+    // Table Header
+    let mut y = 678.0;
+    s.push_str("0.91 0.93 0.96 rg\n");
+    draw_rect(&mut s, 36.0, y - 4.0, 523.0, 18.0, true, false);
+    s.push_str("0 0 0 rg\n");
+    draw_text(&mut s, "F2", 8.5, 42.0, y, "Item / Description");
+    draw_text(&mut s, "F2", 8.5, 250.0, y, "HSN/SAC");
+    draw_text(&mut s, "F2", 8.5, 325.0, y, "Qty");
+    draw_text(&mut s, "F2", 8.5, 395.0, y, "Rate (Rs.)");
+    draw_text(&mut s, "F2", 8.5, 480.0, y, "Amount (Rs.)");
+    y -= 20.0;
+
+    let mut subtotal = crate::models::Decimal::ZERO;
+    for (desc, hsn, qty, rate, amt) in lines {
+        subtotal += *amt;
+        draw_text(&mut s, "F1", 8.5, 42.0, y, &truncate(desc, 36));
+        draw_text(&mut s, "F1", 8.5, 250.0, y, hsn);
+        draw_text(&mut s, "F1", 8.5, 325.0, y, &format!("{qty:.2}"));
+        draw_text(&mut s, "F1", 8.5, 395.0, y, &format!("{rate:.2}"));
+        draw_text(&mut s, "F1", 8.5, 480.0, y, &format!("{amt:.2}"));
+        y -= 15.0;
+        if y < 180.0 {
+            break;
+        }
+    }
+
+    draw_line(&mut s, 36.0, y, 559.0, y);
+    y -= 18.0;
+    draw_text(&mut s, "F2", 10.5, 360.0, y, &format!("TOTAL PO VALUE: Rs. {:.2}", subtotal.round_dp(2)));
+    y -= 14.0;
+    draw_text(
+        &mut s,
+        "F1",
+        8.0,
+        42.0,
+        y,
+        &format!("In Words: {}", amount_in_indian_words(subtotal.round_dp(2), "Rupees", "Paise")),
+    );
+
+    if !terms.trim().is_empty() {
+        draw_text(&mut s, "F1", 7.5, 42.0, 128.0, &format!("Terms: {}", truncate(terms.trim(), 92)));
+    }
+    draw_text(&mut s, "F1", 8.0, 420.0, 140.0, &format!("For {}", truncate(&company.name, 22)));
+    apply_dsc_badge(&mut s, company, 420.0, 78.0);
+    draw_text(&mut s, "F2", 8.5, 430.0, 62.0, "Authorised Signatory");
+
+    let pdf_bytes = builder.build_single_page_with_xobjects(&s, None, logo_obj_id);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create PDF folder: {}", e))?;
+        }
+    }
+    let mut f = File::create(path).map_err(|e| format!("Failed to create PO PDF: {}", e))?;
+    f.write_all(&pdf_bytes)
+        .map_err(|e| format!("Failed to write PO PDF: {}", e))?;
+    Ok(())
+}
+
+/// Renders an Income Tax Form 16 (Part A & Part B summary) PDF for an employee.
+#[allow(clippy::too_many_arguments)]
+pub fn export_form16_pdf(
+    path: &Path,
+    company: &Company,
+    fy: &str,
+    emp_name: &str,
+    emp_pan: &str,
+    gross_salary: crate::models::Decimal,
+    std_deduction: crate::models::Decimal,
+    tax_payable: crate::models::Decimal,
+    tds_deducted: crate::models::Decimal,
+) -> Result<(), String> {
+    let mut builder = PdfBuilder::new();
+    let logo_obj_id = load_logo_rgb(&company.invoice_branding.logo_png_path)
+        .map(|(w, h, rgb)| builder.add_raw_rgb(w, h, &rgb));
+
+    let mut s = String::new();
+    apply_watermark(&mut s, &company.invoice_branding.watermark_text);
+    if logo_obj_id.is_some() {
+        s.push_str("q 52 0 0 32 496 766 cm /LOGO Do Q\n");
+    }
+
+    s.push_str("0.10 0.25 0.45 rg\n");
+    draw_rect(&mut s, 36.0, 748.0, 523.0, 56.0, true, false);
+    s.push_str("1 1 1 rg\n");
+    draw_text(&mut s, "F2", 14.0, 48.0, 784.0, "FORM NO. 16 (PART A & PART B)");
+    draw_text(&mut s, "F1", 8.5, 48.0, 768.0, "Certificate under Section 203 of the Income-tax Act, 1961 for TDS on Salary");
+    draw_text(&mut s, "F1", 8.0, 48.0, 756.0, &format!("Financial Year: {fy}"));
+    s.push_str("0 0 0 rg\n");
+
+    let taxable_income = (gross_salary - std_deduction).max(crate::models::Decimal::ZERO).round_dp(2);
+    let balance = (tax_payable - tds_deducted).round_dp(2);
+
+    // Employer & Employee boxes
+    draw_rect(&mut s, 36.0, 672.0, 256.0, 64.0, false, true);
+    draw_rect(&mut s, 303.0, 672.0, 256.0, 64.0, false, true);
+    draw_text(&mut s, "F2", 8.5, 42.0, 720.0, "Employer (Deductor)");
+    draw_text(&mut s, "F1", 8.5, 42.0, 706.0, &truncate(&company.name, 34));
+    draw_text(&mut s, "F1", 8.0, 42.0, 694.0, &format!("GSTIN/ID: {}", company.features.gstin));
+    draw_text(&mut s, "F1", 8.0, 42.0, 682.0, &format!("State: {} ({})", company.state, company.state_code));
+
+    draw_text(&mut s, "F2", 8.5, 309.0, 720.0, "Employee (Deductee)");
+    draw_text(&mut s, "F1", 8.5, 309.0, 706.0, &truncate(emp_name, 34));
+    draw_text(&mut s, "F1", 8.0, 309.0, 694.0, &format!("PAN: {}", emp_pan.trim().to_ascii_uppercase()));
+    draw_text(&mut s, "F1", 8.0, 309.0, 682.0, "Regime: New Regime (Sec 115BAC) FY25-26");
+
+    // Part B Computation table
+    let mut y = 636.0;
+    s.push_str("0.91 0.93 0.96 rg\n");
+    draw_rect(&mut s, 36.0, y - 4.0, 523.0, 18.0, true, false);
+    s.push_str("0 0 0 rg\n");
+    draw_text(&mut s, "F2", 9.0, 42.0, y, "Particulars (Part B — Details of Salary Paid & Tax Deducted)");
+    draw_text(&mut s, "F2", 9.0, 460.0, y, "Amount (Rs.)");
+    y -= 24.0;
+
+    let rows = [
+        ("1. Gross Salary (Section 17(1))", gross_salary.round_dp(2)),
+        ("2. Less: Standard Deduction (Section 16(ia))", std_deduction.round_dp(2)),
+        ("3. Net Taxable Income (1 - 2)", taxable_income),
+        ("4. Total Income Tax Payable (incl. 4% Cess & Sec 87A Rebate)", tax_payable.round_dp(2)),
+        ("5. Total Tax Deducted at Source (TDS / Part A)", tds_deducted.round_dp(2)),
+        ("6. Net Tax Payable / (Refundable) (4 - 5)", balance),
+    ];
+    for (label, amt) in rows {
+        draw_text(&mut s, "F1", 9.0, 42.0, y, label);
+        draw_text(&mut s, "F2", 9.0, 460.0, y, &format!("{amt:.2}"));
+        y -= 20.0;
+    }
+
+    draw_line(&mut s, 36.0, y, 559.0, y);
+    y -= 22.0;
+    draw_text(
+        &mut s,
+        "F1",
+        8.0,
+        42.0,
+        y,
+        &format!("Tax Deducted in Words: {}", amount_in_indian_words(tds_deducted.round_dp(2), "Rupees", "Paise")),
+    );
+
+    draw_text(&mut s, "F1", 8.0, 42.0, 148.0, "Verification: I hereby certify that the sum shown above has been deducted and deposited");
+    draw_text(&mut s, "F1", 8.0, 42.0, 136.0, "to the credit of the Central Government per quarterly Form 24Q returns.");
+    draw_text(&mut s, "F1", 8.0, 420.0, 140.0, &format!("For {}", truncate(&company.name, 22)));
+    apply_dsc_badge(&mut s, company, 420.0, 78.0);
+    draw_text(&mut s, "F2", 8.5, 430.0, 62.0, "Authorised Signatory");
+
+    let pdf_bytes = builder.build_single_page_with_xobjects(&s, None, logo_obj_id);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create PDF folder: {}", e))?;
+        }
+    }
+    let mut f = File::create(path).map_err(|e| format!("Failed to create Form 16 PDF: {}", e))?;
+    f.write_all(&pdf_bytes)
+        .map_err(|e| format!("Failed to write Form 16 PDF: {}", e))?;
     Ok(())
 }

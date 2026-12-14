@@ -347,3 +347,153 @@ fn build_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
 
     out
 }
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn extract_zip_entries(data: &[u8]) -> Result<std::collections::HashMap<String, Vec<u8>>, String> {
+    use flate2::read::DeflateDecoder;
+    use std::io::Read;
+
+    let mut entries = std::collections::HashMap::new();
+    let mut pos = 0usize;
+    while pos + 30 <= data.len() {
+        let sig = u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
+        if sig != 0x04034B50 {
+            break;
+        }
+        let method = u16::from_le_bytes([data[pos + 8], data[pos + 9]]);
+        let comp_size = u32::from_le_bytes([data[pos + 18], data[pos + 19], data[pos + 20], data[pos + 21]]) as usize;
+        let name_len = u16::from_le_bytes([data[pos + 26], data[pos + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([data[pos + 28], data[pos + 29]]) as usize;
+        let name_start = pos + 30;
+        let data_start = name_start + name_len + extra_len;
+        if data_start + comp_size > data.len() {
+            return Err("Truncated .xlsx ZIP entry.".to_string());
+        }
+        let name = String::from_utf8_lossy(&data[name_start..name_start + name_len]).to_string();
+        let raw = &data[data_start..data_start + comp_size];
+        let payload = match method {
+            0 => raw.to_vec(),
+            8 => {
+                let mut dec = DeflateDecoder::new(raw);
+                let mut buf = Vec::new();
+                dec.read_to_end(&mut buf)
+                    .map_err(|e| format!("Failed to decompress .xlsx entry '{name}': {e}"))?;
+                buf
+            }
+            other => return Err(format!("Unsupported .xlsx ZIP compression method {other} in '{name}'.")),
+        };
+        entries.insert(name, payload);
+        pos = data_start + comp_size;
+    }
+    Ok(entries)
+}
+
+fn extract_tag_text_all(xml: &str, tag: &str) -> Vec<String> {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut out = Vec::new();
+    let mut cursor = xml;
+    while let Some(s) = cursor.find(&open) {
+        let rest = &cursor[s..];
+        let Some(gt) = rest.find('>') else { break };
+        let inner_start = &rest[gt + 1..];
+        let Some(e) = inner_start.find(&close) else { break };
+        out.push(xml_unescape(&inner_start[..e]));
+        cursor = &inner_start[e + close.len()..];
+    }
+    out
+}
+
+/// Pure-Rust `.xlsx` importer supporting both Stored (method 0) and Deflate (method 8) ZIP entries,
+/// shared strings (`t="s"`), inline strings (`t="inlineStr"`), and numeric/text cell values.
+pub fn parse_xlsx_bytes(data: &[u8]) -> Result<Vec<Vec<String>>, String> {
+    let entries = extract_zip_entries(data)?;
+    let shared_strings: Vec<String> = entries
+        .get("xl/sharedStrings.xml")
+        .map(|bytes| {
+            let xml = String::from_utf8_lossy(bytes);
+            extract_tag_text_all(&xml, "t")
+        })
+        .unwrap_or_default();
+
+    let sheet_bytes = entries
+        .get("xl/worksheets/sheet1.xml")
+        .ok_or_else(|| "Missing xl/worksheets/sheet1.xml in .xlsx archive.".to_string())?;
+    let sheet_xml = String::from_utf8_lossy(sheet_bytes);
+
+    let mut rows = Vec::new();
+    let mut r_cursor = sheet_xml.as_ref();
+    while let Some(rs) = r_cursor.find("<row") {
+        let r_rest = &r_cursor[rs..];
+        let Some(r_gt) = r_rest.find('>') else { break };
+        let r_inner = &r_rest[r_gt + 1..];
+        let Some(r_end) = r_inner.find("</row>") else { break };
+        let row_body = &r_inner[..r_end];
+
+        let mut row_vals = Vec::new();
+        let mut c_cursor = row_body;
+        while let Some(cs) = c_cursor.find("<c ") {
+            let c_rest = &c_cursor[cs..];
+            let Some(c_gt) = c_rest.find('>') else { break };
+            let attrs = &c_rest[..c_gt];
+            let after_gt = &c_rest[c_gt + 1..];
+            if attrs.ends_with('/') {
+                row_vals.push(String::new());
+                c_cursor = after_gt;
+                continue;
+            }
+            let Some(ce) = after_gt.find("</c>") else { break };
+            let cell_body = &after_gt[..ce];
+            let val = if attrs.contains("t=\"inlineStr\"") {
+                extract_tag_text_all(cell_body, "t").join("")
+            } else if attrs.contains("t=\"s\"") {
+                let idx_s = extract_tag_text_all(cell_body, "v").into_iter().next().unwrap_or_default();
+                idx_s
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| shared_strings.get(i).cloned())
+                    .unwrap_or_default()
+            } else {
+                extract_tag_text_all(cell_body, "v").into_iter().next().unwrap_or_default()
+            };
+            row_vals.push(val);
+            c_cursor = &after_gt[ce + 4..];
+        }
+        if !row_vals.is_empty() {
+            rows.push(row_vals);
+        }
+        r_cursor = &r_inner[r_end + 6..];
+    }
+    Ok(rows)
+}
+
+pub fn import_xlsx_rows(path: &Path) -> Result<Vec<Vec<String>>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read .xlsx file: {e}"))?;
+    parse_xlsx_bytes(&bytes)
+}
+
+#[cfg(test)]
+mod xlsx_import_tests {
+    use super::*;
+
+    #[test]
+    fn test_xlsx_roundtrip_export_and_import() {
+        let input = vec![
+            vec!["Ledger".to_string(), "Amount".to_string()],
+            vec!["Sales Account".to_string(), "15000.50".to_string()],
+        ];
+        let xlsx = build_minimal_xlsx(&input);
+        let parsed = parse_xlsx_bytes(&xlsx).expect("parse xlsx");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], vec!["Ledger", "Amount"]);
+        assert_eq!(parsed[1][0], "Sales Account");
+    }
+}

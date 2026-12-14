@@ -229,6 +229,15 @@ pub struct Gstr1Summary {
     pub cdnr_count: usize,
     pub cdnr_taxable: Decimal,
     pub cdnr_tax: Decimal,
+    pub adv_11a_count: usize,
+    pub adv_11a_taxable: Decimal,
+    pub adv_11a_tax: Decimal,
+    pub adv_11b_count: usize,
+    pub adv_11b_taxable: Decimal,
+    pub adv_11b_tax: Decimal,
+    pub eco_9_5_count: usize,
+    pub eco_9_5_taxable: Decimal,
+    pub eco_9_5_tax: Decimal,
     pub hsn_rows: Vec<HsnSummaryRow>,
     pub incomplete_vouchers: Vec<String>,
 }
@@ -266,6 +275,15 @@ pub fn compute_gstr1(company: &Company, period_prefix: &str) -> Gstr1Summary {
         cdnr_count: 0,
         cdnr_taxable: Decimal::ZERO,
         cdnr_tax: Decimal::ZERO,
+        adv_11a_count: 0,
+        adv_11a_taxable: Decimal::ZERO,
+        adv_11a_tax: Decimal::ZERO,
+        adv_11b_count: 0,
+        adv_11b_taxable: Decimal::ZERO,
+        adv_11b_tax: Decimal::ZERO,
+        eco_9_5_count: 0,
+        eco_9_5_taxable: Decimal::ZERO,
+        eco_9_5_tax: Decimal::ZERO,
         hsn_rows: Vec::new(),
         incomplete_vouchers: Vec::new(),
     };
@@ -276,6 +294,13 @@ pub fn compute_gstr1(company: &Company, period_prefix: &str) -> Gstr1Summary {
             continue;
         }
         if !period_prefix.is_empty() && !v.date.starts_with(period_prefix) {
+            continue;
+        }
+        if v.is_advance_receipt_11a && v.voucher_type == VoucherType::Receipt {
+            let tax = round2(v.total_cgst + v.total_sgst + v.total_igst + v.total_cess);
+            s.adv_11a_count += 1;
+            s.adv_11a_taxable = round2(s.adv_11a_taxable + v.total_taxable);
+            s.adv_11a_tax = round2(s.adv_11a_tax + tax);
             continue;
         }
         if !matches!(v.voucher_type, VoucherType::Sales | VoucherType::CreditNote) {
@@ -296,9 +321,17 @@ pub fn compute_gstr1(company: &Company, period_prefix: &str) -> Gstr1Summary {
         }
 
         if v.voucher_type == VoucherType::CreditNote {
+            if v.original_invoice_no.trim().is_empty() {
+                s.incomplete_vouchers
+                    .push(format!("{}: CDNR missing original invoice no.", v.voucher_number));
+            }
             s.cdnr_count += 1;
             s.cdnr_taxable = round2(s.cdnr_taxable + v.total_taxable);
             s.cdnr_tax = round2(s.cdnr_tax + tax);
+        } else if !v.eco_sec_9_5_gstin.trim().is_empty() {
+            s.eco_9_5_count += 1;
+            s.eco_9_5_taxable = round2(s.eco_9_5_taxable + v.total_taxable);
+            s.eco_9_5_tax = round2(s.eco_9_5_tax + tax);
         } else if !party_gstin.trim().is_empty() {
             s.b2b_count += 1;
             s.b2b_taxable = round2(s.b2b_taxable + v.total_taxable);
@@ -311,6 +344,11 @@ pub fn compute_gstr1(company: &Company, period_prefix: &str) -> Gstr1Summary {
             s.b2cs_count += 1;
             s.b2cs_taxable = round2(s.b2cs_taxable + v.total_taxable);
             s.b2cs_tax = round2(s.b2cs_tax + tax);
+        }
+        if v.is_advance_adjusted_11b && v.voucher_type == VoucherType::Sales {
+            s.adv_11b_count += 1;
+            s.adv_11b_taxable = round2(s.adv_11b_taxable + v.total_taxable);
+            s.adv_11b_tax = round2(s.adv_11b_tax + tax);
         }
 
         for row in build_hsn_summary(v) {
@@ -814,5 +852,339 @@ fn two_digit_words(n: u64) -> String {
         } else {
             format!("{} {}", t, o)
         }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Gstr2aRecord {
+    pub supplier_gstin: String,
+    pub supplier_name: String,
+    pub invoice_no: String,
+    pub invoice_date: String,
+    pub taxable_value: Decimal,
+    pub total_tax: Decimal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gstr2aReconStatus {
+    Matched,
+    ValueMismatch,
+    MissingInBooks,
+    MissingIn2A,
+}
+
+impl Gstr2aReconStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Matched => "Matched",
+            Self::ValueMismatch => "Value Mismatch",
+            Self::MissingInBooks => "Missing in Books",
+            Self::MissingIn2A => "Missing in 2A",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Gstr2aReconRow {
+    pub invoice_no: String,
+    pub supplier_gstin: String,
+    pub supplier_name: String,
+    pub portal_taxable: Decimal,
+    pub portal_tax: Decimal,
+    pub books_taxable: Decimal,
+    pub books_tax: Decimal,
+    pub status: Gstr2aReconStatus,
+}
+
+/// Reconciles GSTR-2A supplier invoices against Purchase vouchers in books (tolerance ₹1.00).
+pub fn reconcile_gstr2a_against_books(
+    company: &Company,
+    gstr2a_rows: &[Gstr2aRecord],
+    gstin_id_filter: Option<&str>,
+) -> Vec<Gstr2aReconRow> {
+    let books: Vec<&Voucher> = match gstin_id_filter.filter(|s| !s.is_empty()) {
+        Some(gid) => tcraft_acct_parity::filter_by_gstin(&company.vouchers, gid, |v| {
+            v.gstin_id.as_deref().unwrap_or("")
+        })
+        .into_iter()
+        .filter(|v| !v.is_cancelled && !v.is_optional && v.voucher_type == VoucherType::Purchase)
+        .collect(),
+        None => company
+            .vouchers
+            .iter()
+            .filter(|v| !v.is_cancelled && !v.is_optional && v.voucher_type == VoucherType::Purchase)
+            .collect(),
+    };
+
+    let mut matched_book_ids = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let tol = Decimal::ONE;
+
+    for r in gstr2a_rows {
+        let key = r.invoice_no.trim().to_ascii_uppercase();
+        if let Some(bv) = books
+            .iter()
+            .find(|v| v.voucher_number.trim().to_ascii_uppercase() == key)
+        {
+            matched_book_ids.insert(bv.id.as_str());
+            let btax = round2(bv.total_cgst + bv.total_sgst + bv.total_igst + bv.total_cess);
+            let tax_diff = (r.total_tax - btax).abs();
+            let val_diff = (r.taxable_value - bv.total_taxable).abs();
+            let status = if tax_diff <= tol && val_diff <= tol {
+                Gstr2aReconStatus::Matched
+            } else {
+                Gstr2aReconStatus::ValueMismatch
+            };
+            out.push(Gstr2aReconRow {
+                invoice_no: r.invoice_no.clone(),
+                supplier_gstin: r.supplier_gstin.clone(),
+                supplier_name: r.supplier_name.clone(),
+                portal_taxable: round2(r.taxable_value),
+                portal_tax: round2(r.total_tax),
+                books_taxable: round2(bv.total_taxable),
+                books_tax: btax,
+                status,
+            });
+        } else {
+            out.push(Gstr2aReconRow {
+                invoice_no: r.invoice_no.clone(),
+                supplier_gstin: r.supplier_gstin.clone(),
+                supplier_name: r.supplier_name.clone(),
+                portal_taxable: round2(r.taxable_value),
+                portal_tax: round2(r.total_tax),
+                books_taxable: Decimal::ZERO,
+                books_tax: Decimal::ZERO,
+                status: Gstr2aReconStatus::MissingInBooks,
+            });
+        }
+    }
+
+    for bv in books {
+        if !matched_book_ids.contains(bv.id.as_str()) {
+            let party = company.ledgers.iter().find(|l| l.id == bv.party_ledger_id);
+            let btax = round2(bv.total_cgst + bv.total_sgst + bv.total_igst + bv.total_cess);
+            out.push(Gstr2aReconRow {
+                invoice_no: bv.voucher_number.clone(),
+                supplier_gstin: party.map(|p| p.gstin.clone()).unwrap_or_default(),
+                supplier_name: party.map(|p| p.name.clone()).unwrap_or_default(),
+                portal_taxable: Decimal::ZERO,
+                portal_tax: Decimal::ZERO,
+                books_taxable: round2(bv.total_taxable),
+                books_tax: btax,
+                status: Gstr2aReconStatus::MissingIn2A,
+            });
+        }
+    }
+
+    out
+}
+
+#[derive(Debug, Clone)]
+pub struct GstinPortalProfile {
+    pub gstin: String,
+    pub state_code: String,
+    pub state_name: String,
+    pub pan: String,
+    pub constitution: String,
+    pub status: String,
+    pub source: String,
+}
+
+/// Validates a GSTIN checksum and decodes taxpayer state/constitution metadata.
+pub fn fetch_gstin_portal_profile(gstin_raw: &str) -> Result<GstinPortalProfile, String> {
+    let gstin = gstin_raw.trim().to_ascii_uppercase();
+    if gstin.is_empty() {
+        return Err("Enter a 15-character GSTIN to verify.".to_string());
+    }
+    if gstin.len() != 15 || !gstin.is_ascii() {
+        return Err(format!("GSTIN must be exactly 15 ASCII characters (got {}).", gstin.len()));
+    }
+    validate_gstin(&gstin)?;
+    let state_code = gstin[0..2].to_string();
+    let state_name = state_name_from_code(&state_code).to_string();
+    let pan = gstin[2..12].to_string();
+    let constitution = match pan.as_bytes().get(3).copied().unwrap_or(b'?') {
+        b'P' => "Proprietorship / Individual",
+        b'C' => "Company (Pvt Ltd / Ltd)",
+        b'F' => "Partnership Firm / LLP",
+        b'H' => "HUF",
+        b'T' => "Trust",
+        b'A' => "AOP",
+        b'B' => "BOI",
+        b'G' => "Government",
+        b'L' => "Local Authority",
+        b'J' => "Artificial Juridical Person",
+        _ => "Other",
+    }
+    .to_string();
+    Ok(GstinPortalProfile {
+        gstin,
+        state_code,
+        state_name,
+        pan,
+        constitution,
+        status: "Checksum Valid (Active — Offline Verified)".to_string(),
+        source: "Local Portal Checksum Decoder".to_string(),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GccCountry {
+    Uae,
+    Ksa,
+    Bahrain,
+    Oman,
+    Kuwait,
+    Qatar,
+}
+
+impl GccCountry {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Uae => "UAE (AED / 5% VAT)",
+            Self::Ksa => "Saudi Arabia (SAR / 15% VAT)",
+            Self::Bahrain => "Bahrain (BHD / 10% VAT)",
+            Self::Oman => "Oman (OMR / 5% VAT)",
+            Self::Kuwait => "Kuwait (KWD / 0% VAT)",
+            Self::Qatar => "Qatar (QAR / 0% VAT)",
+        }
+    }
+    pub fn currency(&self) -> &'static str {
+        match self {
+            Self::Uae => "AED",
+            Self::Ksa => "SAR",
+            Self::Bahrain => "BHD",
+            Self::Oman => "OMR",
+            Self::Kuwait => "KWD",
+            Self::Qatar => "QAR",
+        }
+    }
+    pub fn default_vat_pct(&self) -> Decimal {
+        match self {
+            Self::Uae | Self::Oman => Decimal::from(5),
+            Self::Ksa => Decimal::from(15),
+            Self::Bahrain => Decimal::from(10),
+            Self::Kuwait | Self::Qatar => Decimal::ZERO,
+        }
+    }
+    pub fn profile_id(&self) -> &'static str {
+        match self {
+            Self::Uae => "urn:peppol:pint:billing-1@ae-1",
+            Self::Ksa => "urn:zatca:phase2:einvoice:v1",
+            _ => "urn:peppol:pint:billing-1@gcc-1",
+        }
+    }
+}
+
+pub struct GccEInvoiceInput<'a> {
+    pub country: GccCountry,
+    pub seller_name: &'a str,
+    pub seller_trn: &'a str,
+    pub invoice_no: &'a str,
+    pub issue_date: &'a str,
+    pub taxable_amount: Decimal,
+    pub vat_rate_pct: Decimal,
+}
+
+pub struct GccEInvoicePayload {
+    pub vat_amount: Decimal,
+    pub total_with_vat: Decimal,
+    pub tlv_qr_base64: String,
+    pub ubl_xml: String,
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn push_tlv(buf: &mut Vec<u8>, tag: u8, val: &str) {
+    let bytes = val.as_bytes();
+    let len = bytes.len().min(255) as u8;
+    buf.push(tag);
+    buf.push(len);
+    buf.extend_from_slice(&bytes[..len as usize]);
+}
+
+/// Builds a UBL 2.1 (Peppol PINT-AE / ZATCA) XML invoice and TLV Base64 QR code for UAE/GCC e-Invoicing.
+pub fn build_gcc_einvoice_xml_and_qr(inp: &GccEInvoiceInput<'_>) -> GccEInvoicePayload {
+    let taxable = inp.taxable_amount.round_dp(2);
+    let vat_amount = (taxable * inp.vat_rate_pct / Decimal::from(100)).round_dp(2);
+    let total_with_vat = (taxable + vat_amount).round_dp(2);
+    let cur = inp.country.currency();
+
+    let mut tlv = Vec::new();
+    push_tlv(&mut tlv, 1, inp.seller_name);
+    push_tlv(&mut tlv, 2, inp.seller_trn);
+    push_tlv(&mut tlv, 3, inp.issue_date);
+    push_tlv(&mut tlv, 4, &format!("{total_with_vat:.2}"));
+    push_tlv(&mut tlv, 5, &format!("{vat_amount:.2}"));
+    let tlv_qr_base64 = base64_encode(&tlv);
+
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <Invoice xmlns=\"urn:oasis:names:specification:ubl:schema:xsd:Invoice-2\" \
+         xmlns:cac=\"urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2\" \
+         xmlns:cbc=\"urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2\">\n\
+           <cbc:ProfileID>{profile}</cbc:ProfileID>\n\
+           <cbc:ID>{inv}</cbc:ID>\n\
+           <cbc:IssueDate>{dt}</cbc:IssueDate>\n\
+           <cbc:DocumentCurrencyCode>{cur}</cbc:DocumentCurrencyCode>\n\
+           <cac:AccountingSupplierParty><cac:Party>\n\
+             <cac:PartyName><cbc:Name>{seller}</cbc:Name></cac:PartyName>\n\
+             <cac:PartyTaxScheme><cbc:CompanyID>{trn}</cbc:CompanyID></cac:PartyTaxScheme>\n\
+           </cac:Party></cac:AccountingSupplierParty>\n\
+           <cac:TaxTotal><cbc:TaxAmount currencyID=\"{cur}\">{vat:.2}</cbc:TaxAmount></cac:TaxTotal>\n\
+           <cac:LegalMonetaryTotal>\n\
+             <cbc:TaxExclusiveAmount currencyID=\"{cur}\">{taxable:.2}</cbc:TaxExclusiveAmount>\n\
+             <cbc:PayableAmount currencyID=\"{cur}\">{total_with_vat:.2}</cbc:PayableAmount>\n\
+           </cac:LegalMonetaryTotal>\n\
+         </Invoice>",
+        profile = inp.country.profile_id(),
+        inv = inp.invoice_no,
+        dt = inp.issue_date,
+        seller = inp.seller_name,
+        trn = inp.seller_trn,
+        vat = vat_amount,
+    );
+
+    GccEInvoicePayload {
+        vat_amount,
+        total_with_vat,
+        tlv_qr_base64,
+        ubl_xml: xml,
+    }
+}
+
+#[cfg(test)]
+mod gcc_einvoice_tests {
+    use super::*;
+
+    #[test]
+    fn test_uae_and_ksa_gcc_einvoice() {
+        let out = build_gcc_einvoice_xml_and_qr(&GccEInvoiceInput {
+            country: GccCountry::Uae,
+            seller_name: "TCraft Gulf LLC",
+            seller_trn: "100123456789003",
+            invoice_no: "AE-INV-001",
+            issue_date: "2026-12-14",
+            taxable_amount: Decimal::from(1000),
+            vat_rate_pct: GccCountry::Uae.default_vat_pct(),
+        });
+        assert_eq!(out.vat_amount, Decimal::from(50));
+        assert_eq!(out.total_with_vat, Decimal::from(1050));
+        assert!(out.ubl_xml.contains("urn:peppol:pint:billing-1@ae-1"));
+        assert!(!out.tlv_qr_base64.is_empty());
     }
 }

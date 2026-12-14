@@ -484,6 +484,10 @@ pub struct Company {
     #[serde(default)]
     pub erp_scenarios: Vec<tcraft_acct_parity::ErpScenario>,
     #[serde(default)]
+    pub cost_categories: Vec<tcraft_acct_parity::CostCategory>,
+    #[serde(default)]
+    pub cost_centre_classes: Vec<tcraft_acct_parity::CostCentreClass>,
+    #[serde(default)]
     pub pay_heads: Vec<tcraft_acct_parity::PayHead>,
     #[serde(default)]
     pub cheque_print_configs: Vec<tcraft_acct_parity::ChequePrintConfig>,
@@ -526,6 +530,16 @@ pub struct TdsTcsEntry {
     pub tax_amount: Decimal,
     pub is_tcs: bool,
     pub settled: bool,
+    #[serde(default)]
+    pub challan_no: String,
+    #[serde(default)]
+    pub bsr_code: String,
+    #[serde(default)]
+    pub challan_date: String,
+    #[serde(default)]
+    pub sec_197_ldc_cert_no: String,
+    #[serde(default)]
+    pub sec_197_ldc_rate_pct: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1075,8 +1089,11 @@ pub enum VoucherType {
     SalesOrder,    // Ctrl+F8
     Purchase,      // F9
     ReceiptNote,   // Alt+F9
-    PurchaseOrder, // Ctrl+F9
-    Payroll,       // Ctrl+F4
+    PurchaseOrder,        // Ctrl+F9
+    Payroll,              // Ctrl+F4
+    ReversingJournal,     // F10
+    Memorandum,           // Ctrl+F10
+    ManufacturingJournal, // Alt+F11
 }
 
 impl VoucherType {
@@ -1099,6 +1116,9 @@ impl VoucherType {
             Self::ReceiptNote => "Receipt Note",
             Self::PurchaseOrder => "Purchase Order",
             Self::Payroll => "Payroll",
+            Self::ReversingJournal => "Reversing Journal",
+            Self::Memorandum => "Memorandum",
+            Self::ManufacturingJournal => "Manufacturing Journal",
         }
     }
 
@@ -1121,6 +1141,9 @@ impl VoucherType {
             Self::ReceiptNote => "Alt+F9",
             Self::PurchaseOrder => "Ctrl+F9",
             Self::Payroll => "Ctrl+F4",
+            Self::ReversingJournal => "F10",
+            Self::Memorandum => "Ctrl+F10",
+            Self::ManufacturingJournal => "Alt+F11",
         }
     }
 
@@ -1133,13 +1156,16 @@ impl VoucherType {
             | Self::CreditNote
             | Self::Journal
             | Self::Sales
-            | Self::Purchase => "Accounting",
+            | Self::Purchase
+            | Self::ReversingJournal
+            | Self::Memorandum => "Accounting",
             Self::RejectionOut
             | Self::RejectionIn
             | Self::StockJournal
             | Self::PhysicalStock
             | Self::DeliveryNote
-            | Self::ReceiptNote => "Inventory",
+            | Self::ReceiptNote
+            | Self::ManufacturingJournal => "Inventory",
             Self::SalesOrder | Self::PurchaseOrder => "Order",
             Self::Payroll => "Payroll",
         }
@@ -1165,6 +1191,9 @@ impl VoucherType {
             Self::ReceiptNote,
             Self::PurchaseOrder,
             Self::Payroll,
+            Self::ReversingJournal,
+            Self::Memorandum,
+            Self::ManufacturingJournal,
         ]
     }
 
@@ -1198,6 +1227,7 @@ impl VoucherType {
                 | Self::PhysicalStock
                 | Self::RejectionOut
                 | Self::RejectionIn
+                | Self::ManufacturingJournal
         )
     }
 }
@@ -1286,6 +1316,12 @@ pub struct VoucherItemLine {
     pub igst: Decimal,
     pub cess: Decimal,
     pub total: Decimal,
+    #[serde(default)]
+    pub actual_qty: Option<Decimal>,
+    #[serde(default)]
+    pub dest_godown: String,
+    #[serde(default)]
+    pub is_mrp_inclusive: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1328,6 +1364,22 @@ pub struct Voucher {
     pub round_off: Decimal,
     #[serde(default)]
     pub is_proforma: bool,
+    #[serde(default)]
+    pub allow_zero_valued: bool,
+    #[serde(default)]
+    pub gstin_id: Option<String>,
+    #[serde(default)]
+    pub original_invoice_no: String,
+    #[serde(default)]
+    pub original_invoice_date: String,
+    #[serde(default)]
+    pub cdnr_reason_code: String,
+    #[serde(default)]
+    pub is_advance_receipt_11a: bool,
+    #[serde(default)]
+    pub is_advance_adjusted_11b: bool,
+    #[serde(default)]
+    pub eco_sec_9_5_gstin: String,
     #[serde(default)]
     pub reversed_voucher_id: Option<String>,
     #[serde(default)]
@@ -1381,6 +1433,14 @@ impl Default for Voucher {
             bank_tx_type: BankTransactionType::default(),
             round_off: Decimal::ZERO,
             is_proforma: false,
+            allow_zero_valued: false,
+            gstin_id: None,
+            original_invoice_no: String::new(),
+            original_invoice_date: String::new(),
+            cdnr_reason_code: String::new(),
+            is_advance_receipt_11a: false,
+            is_advance_adjusted_11b: false,
+            eco_sec_9_5_gstin: String::new(),
             reversed_voucher_id: None,
             reversal_voucher_id: None,
             payment_term_id: None,
@@ -1411,6 +1471,10 @@ impl Voucher {
     }
 }
 
+fn default_edit_log_version() -> u32 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditLogEntry {
     pub timestamp: String,
@@ -1419,4 +1483,10 @@ pub struct EditLogEntry {
     pub entity_id: String,
     pub summary: String,
     pub user: String,
+    #[serde(default = "default_edit_log_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub before_snapshot: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub after_snapshot: std::collections::BTreeMap<String, String>,
 }
