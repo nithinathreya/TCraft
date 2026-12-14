@@ -7,6 +7,7 @@ mod purchase_screens;
 mod hr_screens;
 mod projects_screens;
 mod marketing_screens;
+mod parity_screens;
 mod tcinventory_screens;
 mod tcproject_screens;
 
@@ -170,6 +171,11 @@ pub enum Screen {
     TcProjectGantt,
     TcProjectBoard,
     TcProjectTimeCost,
+    ParityAccounting,
+    ParityInventory,
+    ParityGstCompliance,
+    ParityBankingStatutory,
+    ParityToolsAndExchange,
     MailingLists,
     EmailCampaigns,
     SmsCampaigns,
@@ -263,6 +269,11 @@ impl Screen {
             Self::TcProjectGantt,
             Self::TcProjectBoard,
             Self::TcProjectTimeCost,
+            Self::ParityAccounting,
+            Self::ParityInventory,
+            Self::ParityGstCompliance,
+            Self::ParityBankingStatutory,
+            Self::ParityToolsAndExchange,
             Self::MailingLists,
             Self::EmailCampaigns,
             Self::SmsCampaigns,
@@ -346,6 +357,11 @@ impl Screen {
             Self::TcProjectGantt => "Gantt & CPM",
             Self::TcProjectBoard => "Board & Sprints",
             Self::TcProjectTimeCost => "Time & Cost",
+            Self::ParityAccounting => "Accounting Hub",
+            Self::ParityInventory => "Inventory Hub",
+            Self::ParityGstCompliance => "GST & IMS Hub",
+            Self::ParityBankingStatutory => "Banking & TDS Hub",
+            Self::ParityToolsAndExchange => "Tools & JSON Hub",
             Self::MailingLists => "Mailing Lists",
             Self::EmailCampaigns => "Email Campaigns",
             Self::SmsCampaigns => "SMS Campaigns",
@@ -412,6 +428,11 @@ impl Screen {
             "TcProjectGantt" => Self::TcProjectGantt,
             "TcProjectBoard" => Self::TcProjectBoard,
             "TcProjectTimeCost" => Self::TcProjectTimeCost,
+            "ParityAccounting" => Self::ParityAccounting,
+            "ParityInventory" => Self::ParityInventory,
+            "ParityGstCompliance" => Self::ParityGstCompliance,
+            "ParityBankingStatutory" => Self::ParityBankingStatutory,
+            "ParityToolsAndExchange" => Self::ParityToolsAndExchange,
             "MailingLists" => Self::MailingLists,
             "EmailCampaigns" => Self::EmailCampaigns,
             "SmsCampaigns" => Self::SmsCampaigns,
@@ -479,6 +500,11 @@ impl Screen {
             Self::TcProjectGantt => "TcProjectGantt",
             Self::TcProjectBoard => "TcProjectBoard",
             Self::TcProjectTimeCost => "TcProjectTimeCost",
+            Self::ParityAccounting => "ParityAccounting",
+            Self::ParityInventory => "ParityInventory",
+            Self::ParityGstCompliance => "ParityGstCompliance",
+            Self::ParityBankingStatutory => "ParityBankingStatutory",
+            Self::ParityToolsAndExchange => "ParityToolsAndExchange",
             Self::MailingLists => "MailingLists",
             Self::EmailCampaigns => "EmailCampaigns",
             Self::SmsCampaigns => "SmsCampaigns",
@@ -742,6 +768,7 @@ pub struct TCraftApp {
     pub wa_pdf_rx: Option<std::sync::mpsc::Receiver<(String, bool)>>,
     pub login_totp_code: String,
     pub show_chatter: bool,
+    pub parity_ui: parity_screens::ParityUiState,
     pub chatter_note_draft: String,
     pub chatter_activity_draft: String,
     pub partner_search: String,
@@ -1051,6 +1078,7 @@ impl TCraftApp {
             wa_pdf_rx: None,
             login_totp_code: String::new(),
             show_chatter: false,
+            parity_ui: parity_screens::ParityUiState::default(),
             chatter_note_draft: String::new(),
             chatter_activity_draft: String::new(),
             partner_search: String::new(),
@@ -2356,6 +2384,11 @@ impl TCraftApp {
                             Screen::TcProjectGantt => self.draw_tcproject_gantt(ctx, ui),
                             Screen::TcProjectBoard => self.draw_tcproject_board(ctx, ui),
                             Screen::TcProjectTimeCost => self.draw_tcproject_timecost(ctx, ui),
+                            Screen::ParityAccounting => self.draw_parity_accounting(ctx, ui),
+                            Screen::ParityInventory => self.draw_parity_inventory(ctx, ui),
+                            Screen::ParityGstCompliance => self.draw_parity_gst_compliance(ctx, ui),
+                            Screen::ParityBankingStatutory => self.draw_parity_banking_statutory(ctx, ui),
+                            Screen::ParityToolsAndExchange => self.draw_parity_tools_and_exchange(ctx, ui),
                             Screen::MailingLists => self.draw_mailing_lists(ctx, ui),
                             Screen::EmailCampaigns => self.draw_email_campaigns(ctx, ui),
                             Screen::SmsCampaigns => self.draw_sms_campaigns(ctx, ui),
@@ -2571,6 +2604,20 @@ impl TCraftApp {
                     ("Email Campaigns", Screen::EmailCampaigns),
                     ("SMS Campaigns", Screen::SmsCampaigns),
                     ("Analytics", Screen::MarketingAnalytics),
+                ],
+            ),
+            Screen::ParityAccounting
+            | Screen::ParityInventory
+            | Screen::ParityGstCompliance
+            | Screen::ParityBankingStatutory
+            | Screen::ParityToolsAndExchange => (
+                "Parity Hubs",
+                vec![
+                    ("Accounting", Screen::ParityAccounting),
+                    ("Inventory", Screen::ParityInventory),
+                    ("GST & IMS", Screen::ParityGstCompliance),
+                    ("Banking & TDS", Screen::ParityBankingStatutory),
+                    ("Tools & JSON", Screen::ParityToolsAndExchange),
                 ],
             ),
             _ => return,
@@ -2797,6 +2844,28 @@ impl TCraftApp {
             });
 
             ui.menu_button("ERP", |ui| {
+                ui.menu_button("Parity & Compliance Hubs", |ui| {
+                    if ui.button("📊 Accounting (Classes, Scenarios, Columnar, Sch III)").clicked() {
+                        self.navigate(Screen::ParityAccounting);
+                        ui.close_menu();
+                    }
+                    if ui.button("📦 Inventory (Valuation, Ageing, Price Lists)").clicked() {
+                        self.navigate(Screen::ParityInventory);
+                        ui.close_menu();
+                    }
+                    if ui.button("🧾 GST, IMS & Joint Cancellation").clicked() {
+                        self.navigate(Screen::ParityGstCompliance);
+                        ui.close_menu();
+                    }
+                    if ui.button("🏦 Banking Batches, Cheque Print & TDS FVU").clicked() {
+                        self.navigate(Screen::ParityBankingStatutory);
+                        ui.close_menu();
+                    }
+                    if ui.button("🛠 Edit-Log Diff, Cross-Search, Backup & JSON").clicked() {
+                        self.navigate(Screen::ParityToolsAndExchange);
+                        ui.close_menu();
+                    }
+                });
                 ui.menu_button("Phase 0: Core Platform", |ui| {
                     if ui.button("👥 Unified Partner Directory (Ctrl+Shift+P)").clicked() {
                         self.navigate(Screen::Partners);

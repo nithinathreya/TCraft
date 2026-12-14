@@ -17,6 +17,7 @@ mod gst;
 mod gst_ims;
 mod help_guide;
 mod hsn_sac;
+mod json_exchange;
 mod lan_sync;
 mod logistics;
 mod mcp;

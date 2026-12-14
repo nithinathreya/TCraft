@@ -537,6 +537,10 @@ fn open_and_init(db_path: &Path) -> Result<Connection, String> {
         ",
     )
     .map_err(|e| format!("SQLite tcinventory index table init error: {}", e))?;
+    const V11_PARITY_SQL: &str =
+        include_str!("../crates/tcraft-acct-parity/migrations/v11_erp_parity.sql");
+    conn.execute_batch(V11_PARITY_SQL)
+        .map_err(|e| format!("SQLite v11 parity migration error: {}", e))?;
     Ok(conn)
 }
 

@@ -487,6 +487,21 @@ pub struct Company {
     pub pay_heads: Vec<tcraft_acct_parity::PayHead>,
     #[serde(default)]
     pub cheque_print_configs: Vec<tcraft_acct_parity::ChequePrintConfig>,
+    #[serde(default)]
+    pub invoice_branding: InvoiceBrandingConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InvoiceBrandingConfig {
+    pub logo_png_path: String,
+    pub watermark_text: String,
+    pub font_family: String,
+    pub accent_hex: String,
+    pub show_prev_curr_balance: bool,
+    pub terms_and_conditions: String,
+    pub dsc_pfx_path: String,
+    pub dsc_signer_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

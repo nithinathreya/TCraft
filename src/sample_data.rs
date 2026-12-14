@@ -1806,6 +1806,7 @@ pub fn create_blank_company(id: &str, name: &str, state: &str, state_code: &str,
         smtp_config: tcraft_marketing::SmtpConfig::default(),
         tcinventory: tcraft_tcinventory::TcInventoryWorkspace::seeded_demo(),
         tcproject: tcraft_tcproject::TcProjectWorkspace::seeded_demo(),
+        invoice_branding: crate::models::InvoiceBrandingConfig::default(),
     }
 }
 

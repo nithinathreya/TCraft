@@ -62,3 +62,59 @@ pub fn compute_annual_tax_new_regime(taxable_income: Decimal) -> Decimal {
     }
     tax.round_dp(2)
 }
+
+/// Finance Bill 2025-26 New Tax Regime (Sec 115BAC) with ₹75,000 Std Deduction,
+/// ₹12,00,000 Sec 87A rebate, marginal relief, and 4% Health & Education Cess.
+pub fn compute_annual_tax_new_regime_fy2526(annual_gross_salary: Decimal) -> Decimal {
+    let taxable = (annual_gross_salary - Decimal::from(75_000)).max(Decimal::ZERO);
+    let slab = |lo: i64, hi: i64, pct: i64| -> Decimal {
+        let lo_d = Decimal::from(lo);
+        let hi_d = Decimal::from(hi);
+        if taxable <= lo_d {
+            Decimal::ZERO
+        } else {
+            ((taxable.min(hi_d) - lo_d) * Decimal::from(pct) / Decimal::from(100)).round_dp(2)
+        }
+    };
+    let mut base_tax = slab(400_000, 800_000, 5)
+        + slab(800_000, 1_200_000, 10)
+        + slab(1_200_000, 1_600_000, 15)
+        + slab(1_600_000, 2_000_000, 20)
+        + slab(2_000_000, 2_400_000, 25);
+    if taxable > Decimal::from(2_400_000) {
+        base_tax += ((taxable - Decimal::from(2_400_000)) * Decimal::from(30) / Decimal::from(100)).round_dp(2);
+    }
+    let limit = Decimal::from(1_200_000);
+    if taxable <= limit {
+        base_tax = Decimal::ZERO;
+    } else {
+        let excess_income = taxable - limit;
+        if base_tax > excess_income {
+            base_tax = excess_income;
+        }
+    }
+    let cess = (base_tax * Decimal::from(4) / Decimal::from(100)).round_dp(2);
+    (base_tax + cess).round_dp(2)
+}
+
+/// Payment of Gratuity Act formula: (15 / 26) * last_drawn_basic_da * completed_years (5+ yrs).
+pub fn compute_gratuity(last_drawn_basic_da: Decimal, completed_years: u32) -> Decimal {
+    if completed_years < 5 {
+        return Decimal::ZERO;
+    }
+    (last_drawn_basic_da * Decimal::from(15) * Decimal::from(completed_years) / Decimal::from(26))
+        .round_dp(2)
+}
+
+#[cfg(test)]
+mod fy2526_tests {
+    use super::*;
+
+    #[test]
+    fn test_fy2526_rebate_and_gratuity() {
+        assert_eq!(compute_annual_tax_new_regime_fy2526(Decimal::from(1_275_000)), Decimal::ZERO);
+        assert_eq!(compute_annual_tax_new_regime_fy2526(Decimal::from(1_285_000)), Decimal::from(10_400));
+        assert_eq!(compute_gratuity(Decimal::from(26_000), 4), Decimal::ZERO);
+        assert_eq!(compute_gratuity(Decimal::from(26_000), 5), Decimal::from(75_000));
+    }
+}
