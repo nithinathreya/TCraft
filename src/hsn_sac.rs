@@ -70,16 +70,13 @@ pub fn full_hsn_sac_catalog() -> &'static [HsnSacEntry] {
                 out.push(entry);
             }
         }
-        for (code, desc) in parse_hsn_sac_csv(include_str!("../assets/hsn_sac_master.csv")) {
-            if !seen.contains(code.as_str()) {
-                let code_static: &'static str = Box::leak(code.into_boxed_str());
-                let desc_static: &'static str = Box::leak(desc.into_boxed_str());
-                seen.insert(code_static);
+        for (code, desc) in parse_hsn_sac_csv_borrowed(include_str!("../assets/hsn_sac_master.csv")) {
+            if seen.insert(code) {
                 out.push(HsnSacEntry {
-                    code: code_static,
-                    description: desc_static,
+                    code,
+                    description: desc,
                     gst_rate: 18.0,
-                    is_service: code_static.starts_with("99"),
+                    is_service: code.starts_with("99"),
                     unit: "NOS",
                 });
             }
@@ -88,54 +85,21 @@ pub fn full_hsn_sac_catalog() -> &'static [HsnSacEntry] {
     })
 }
 
-fn parse_hsn_sac_csv(csv: &str) -> Vec<(String, String)> {
+/// Zero-leak borrowed slice parser over the embedded `include_str!` CSV.
+fn parse_hsn_sac_csv_borrowed(csv: &'static str) -> Vec<(&'static str, &'static str)> {
     let mut rows = Vec::with_capacity(23_000);
-    let mut fields: Vec<String> = Vec::with_capacity(2);
-    let mut cur = String::new();
-    let mut in_quotes = false;
-    let mut chars = csv.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    chars.next();
-                    cur.push('"');
-                } else {
-                    in_quotes = false;
-                }
-            } else if ch != '\r' {
-                cur.push(ch);
-            }
-        } else {
-            match ch {
-                '"' if cur.is_empty() => in_quotes = true,
-                ',' => {
-                    fields.push(std::mem::take(&mut cur));
-                }
-                '\n' => {
-                    fields.push(std::mem::take(&mut cur));
-                    if fields.len() >= 2 {
-                        let code = fields[0].trim();
-                        let desc = fields[1].trim();
-                        if !code.is_empty() && !desc.is_empty() && code != "code" {
-                            rows.push((code.to_string(), desc.to_string()));
-                        }
-                    }
-                    fields.clear();
-                }
-                '\r' => {}
-                _ => cur.push(ch),
-            }
+    for line in csv.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
         }
-    }
-    if !cur.is_empty() || !fields.is_empty() {
-        fields.push(cur);
-        if fields.len() >= 2 {
-            let code = fields[0].trim();
-            let desc = fields[1].trim();
-            if !code.is_empty() && !desc.is_empty() && code != "code" {
-                rows.push((code.to_string(), desc.to_string()));
-            }
+        let Some((raw_code, raw_desc)) = line.split_once(',') else {
+            continue;
+        };
+        let code = raw_code.trim().trim_matches('"');
+        let desc = raw_desc.trim().trim_matches('"');
+        if !code.is_empty() && !desc.is_empty() && code != "code" {
+            rows.push((code, desc));
         }
     }
     rows
@@ -152,21 +116,30 @@ fn contains_ignore_ascii_case(haystack: &str, needle_lower: &str) -> bool {
         .any(|w| w.iter().zip(n).all(|(a, b)| a.to_ascii_lowercase() == *b))
 }
 
-pub fn search_hsn_sac(query: &str) -> Vec<&'static HsnSacEntry> {
+pub fn search_hsn_sac_limited(query: &str, limit: usize) -> Vec<&'static HsnSacEntry> {
     let q = query.trim().to_ascii_lowercase();
     let catalog = full_hsn_sac_catalog();
     if q.is_empty() {
-        return catalog.iter().collect();
+        return catalog.iter().take(limit).collect();
     }
-    catalog
-        .iter()
-        .filter(|e| {
-            contains_ignore_ascii_case(e.code, &q)
-                || contains_ignore_ascii_case(e.description, &q)
-                || (q == "sac" && e.is_service)
-                || (q == "hsn" && !e.is_service)
-        })
-        .collect()
+    let mut out = Vec::with_capacity(limit.min(128));
+    for e in catalog {
+        if contains_ignore_ascii_case(e.code, &q)
+            || contains_ignore_ascii_case(e.description, &q)
+            || (q == "sac" && e.is_service)
+            || (q == "hsn" && !e.is_service)
+        {
+            out.push(e);
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub fn search_hsn_sac(query: &str) -> Vec<&'static HsnSacEntry> {
+    search_hsn_sac_limited(query, 200)
 }
 
 #[cfg(test)]

@@ -113,6 +113,10 @@ impl eframe::App for EframeApp {
             }
         }
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.inner.flush_persistence();
+    }
 }
 
 #[derive(Serialize)]

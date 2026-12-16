@@ -173,8 +173,8 @@ impl TCraftApp {
                 .strong(),
         );
         {
+            let fin = self.cached_financial_summary(self.include_post_dated);
             let comp = self.active_company();
-            let fin = crate::accounting::compute_financials(comp, self.include_post_dated);
             let active_v = comp.vouchers.iter().filter(|v| !v.is_cancelled && !v.is_optional).count();
             let prov_v = comp
                 .vouchers
@@ -357,8 +357,8 @@ impl TCraftApp {
         });
         ui.separator();
 
+        let fin = self.cached_financial_summary(false);
         let comp = self.active_company().clone();
-        let fin = crate::accounting::compute_financials(&comp, false);
         let actual_rev = fin.sales_total + fin.direct_income + fin.indirect_income;
         let actual_exp = fin.purchase_total + fin.direct_expense + fin.indirect_expense;
         let sv: Vec<ScenarioVoucher> = comp
@@ -421,8 +421,8 @@ impl TCraftApp {
     }
 
     fn draw_exceptions_tab(&mut self, ui: &mut Ui) {
+        let fin = self.cached_financial_summary(false);
         let comp = self.active_company();
-        let fin = crate::accounting::compute_financials(comp, false);
         let stock_in: Vec<(String, String, Decimal, Decimal)> = fin
             .stock_summary
             .iter()
@@ -564,7 +564,7 @@ impl TCraftApp {
     }
 
     fn draw_schedule_iii_tab(&mut self, ui: &mut Ui) {
-        let fin = crate::accounting::compute_financials(self.active_company(), false);
+        let fin = self.cached_financial_summary(false);
         let rows = [
             ("I", "Share Capital / Owner Equity", fin.capital_total),
             ("II", "Total Liabilities", fin.total_liabilities),
@@ -1123,10 +1123,10 @@ impl TCraftApp {
                 .strong(),
         );
         {
+            let g3 = self.cached_gstr3b_summary(&self.gst_period.clone());
             let (gst_regs, g1_cdnr, g1_11a, g1_11b, g1_eco, out_tax, itc, net_pay, matched_v) = {
                 let comp = self.active_company();
                 let g1 = crate::gst::compute_gstr1(comp, &self.gst_period);
-                let g3 = crate::gst::compute_gstr3b(comp, &self.gst_period);
                 let mv = if self.parity_ui.gstin_filter_id.is_empty() {
                     0
                 } else {
@@ -1630,7 +1630,7 @@ impl TCraftApp {
                     ui.add(egui::TextEdit::singleline(&mut self.parity_ui.pdc_received).desired_width(88.0));
                     ui.label("PDC Issued ₹:");
                     ui.add(egui::TextEdit::singleline(&mut self.parity_ui.pdc_issued).desired_width(88.0));
-                    let fin = crate::accounting::compute_financials(self.active_company(), false);
+                    let fin = self.cached_financial_summary(false);
                     let proj = project_pdc_bank_balance(
                         fin.cash_and_bank,
                         parse_dec(&self.parity_ui.pdc_received),

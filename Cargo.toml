@@ -61,3 +61,28 @@ tcraft-acct-parity = { path = "crates/tcraft-acct-parity" }
 tcraft-tcinventory = { path = "crates/tcraft-tcinventory" }
 tcraft-tcproject = { path = "crates/tcraft-tcproject" }
 openfoodfacts = { git = "https://github.com/openfoodfacts/openfoodfacts-rust.git" }
+
+[features]
+default = ["bundled-extra-fonts"]
+# Disabling this keeps Inter + JetBrainsMono embedded while trimming 4 extra TTFs from minimal builds.
+bundled-extra-fonts = []
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+# Compile heavy third-party crates (egui, rusqlite, image, rust_decimal) with optimizations in dev mode.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16

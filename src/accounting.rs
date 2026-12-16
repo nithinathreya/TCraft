@@ -68,6 +68,7 @@ pub struct FinancialSummary {
     pub stock_summary: Vec<StockSummaryRow>,
 }
 
+#[allow(dead_code)]
 pub fn group_nature(company: &Company, group_name: &str) -> GroupNature {
     company
         .groups
@@ -78,52 +79,61 @@ pub fn group_nature(company: &Company, group_name: &str) -> GroupNature {
 }
 
 pub fn compute_stock_summary(company: &Company, include_post_dated: bool) -> Vec<StockSummaryRow> {
-    let mut rows = Vec::new();
-    for item in &company.stock_items {
-        let mut inward_qty = Decimal::ZERO;
-        let mut inward_val = item.opening_qty * item.opening_rate;
-        let mut outward_qty = Decimal::ZERO;
+    let mut item_totals: HashMap<&str, (Decimal, Decimal, Decimal)> =
+        HashMap::with_capacity(company.stock_items.len());
+    let opening_qty_map: HashMap<&str, Decimal> = company
+        .stock_items
+        .iter()
+        .map(|it| (it.id.as_str(), it.opening_qty))
+        .collect();
 
-        for v in &company.vouchers {
-            if v.is_optional
-                || v.is_cancelled
-                || v.is_proforma
-                || (v.is_post_dated && !include_post_dated)
-            {
-                continue;
-            }
-            for line in &v.items {
-                if line.stock_item_id != item.id {
-                    continue;
+    for v in &company.vouchers {
+        if v.is_optional
+            || v.is_cancelled
+            || v.is_proforma
+            || (v.is_post_dated && !include_post_dated)
+        {
+            continue;
+        }
+        for line in &v.items {
+            let entry = item_totals
+                .entry(line.stock_item_id.as_str())
+                .or_insert((Decimal::ZERO, Decimal::ZERO, Decimal::ZERO));
+            match v.voucher_type {
+                VoucherType::Purchase
+                | VoucherType::ReceiptNote
+                | VoucherType::CreditNote
+                | VoucherType::RejectionIn => {
+                    entry.0 += line.qty;
+                    entry.1 += line.taxable_value;
                 }
-                match v.voucher_type {
-                    VoucherType::Purchase
-                    | VoucherType::ReceiptNote
-                    | VoucherType::CreditNote
-                    | VoucherType::RejectionIn => {
-                        inward_qty += line.qty;
-                        inward_val += line.taxable_value;
-                    }
-                    VoucherType::Sales
-                    | VoucherType::DeliveryNote
-                    | VoucherType::DebitNote
-                    | VoucherType::RejectionOut => {
-                        outward_qty += line.qty;
-                    }
-                    VoucherType::PhysicalStock => {
-                        // Physical stock sets closing directly if needed; treat delta as inward/outward
-                        let current = item.opening_qty + inward_qty - outward_qty;
-                        if line.qty >= current {
-                            inward_qty += line.qty - current;
-                        } else {
-                            outward_qty += current - line.qty;
-                        }
-                    }
-                    _ => {}
+                VoucherType::Sales
+                | VoucherType::DeliveryNote
+                | VoucherType::DebitNote
+                | VoucherType::RejectionOut => {
+                    entry.2 += line.qty;
                 }
+                VoucherType::PhysicalStock => {
+                    let op = opening_qty_map.get(line.stock_item_id.as_str()).copied().unwrap_or(Decimal::ZERO);
+                    let current = op + entry.0 - entry.2;
+                    if line.qty >= current {
+                        entry.0 += line.qty - current;
+                    } else {
+                        entry.2 += current - line.qty;
+                    }
+                }
+                _ => {}
             }
         }
+    }
 
+    let mut rows = Vec::with_capacity(company.stock_items.len());
+    for item in &company.stock_items {
+        let (inward_qty, extra_inward_val, outward_qty) = item_totals
+            .get(item.id.as_str())
+            .copied()
+            .unwrap_or((Decimal::ZERO, Decimal::ZERO, Decimal::ZERO));
+        let inward_val = item.opening_qty * item.opening_rate + extra_inward_val;
         let closing_qty = (item.opening_qty + inward_qty - outward_qty).max(Decimal::ZERO);
         let total_in_qty = item.opening_qty + inward_qty;
         let avg_rate = if total_in_qty > Decimal::ZERO {
@@ -151,19 +161,28 @@ pub fn compute_stock_summary(company: &Company, include_post_dated: bool) -> Vec
 }
 
 pub fn compute_financials(company: &Company, include_post_dated: bool) -> FinancialSummary {
+    let group_nature_map: HashMap<String, GroupNature> = company
+        .groups
+        .iter()
+        .map(|g| (g.name.to_ascii_lowercase(), g.nature))
+        .collect();
     let mut map: BTreeMap<String, LedgerBalance> = BTreeMap::new();
     for l in &company.ledgers {
         let (odr, ocr) = match l.opening_drcr {
             DrCr::Dr => (l.opening_balance, Decimal::ZERO),
             DrCr::Cr => (Decimal::ZERO, l.opening_balance),
         };
+        let nature = group_nature_map
+            .get(&l.group.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(GroupNature::Assets);
         map.insert(
             l.id.clone(),
             LedgerBalance {
                 ledger_id: l.id.clone(),
                 ledger_name: l.name.clone(),
                 group: l.group.clone(),
-                nature: group_nature(company, &l.group),
+                nature,
                 opening_dr: odr,
                 opening_cr: ocr,
                 period_dr: Decimal::ZERO,
@@ -174,18 +193,48 @@ pub fn compute_financials(company: &Company, include_post_dated: bool) -> Financ
         );
     }
 
-    // Parallel aggregation of voucher entries across CPU cores via Rayon
-    let period_totals: HashMap<String, (Decimal, Decimal)> = company
-        .vouchers
-        .par_iter()
-        .filter(|v| {
-            !v.is_optional
-                && !v.is_cancelled
-                && !v.is_proforma
-                && (!v.is_post_dated || include_post_dated)
-                && v.voucher_type.affects_accounts()
-        })
-        .fold(HashMap::<String, (Decimal, Decimal)>::new, |mut acc, v| {
+    // Avoid Rayon synchronization overhead on small workspaces.
+    const RAYON_VOUCHER_THRESHOLD: usize = 500;
+    let period_totals: HashMap<String, (Decimal, Decimal)> = if company.vouchers.len() >= RAYON_VOUCHER_THRESHOLD {
+        company
+            .vouchers
+            .par_iter()
+            .filter(|v| {
+                !v.is_optional
+                    && !v.is_cancelled
+                    && !v.is_proforma
+                    && (!v.is_post_dated || include_post_dated)
+                    && v.voucher_type.affects_accounts()
+            })
+            .fold(HashMap::<String, (Decimal, Decimal)>::new, |mut acc, v| {
+                for e in &v.entries {
+                    let entry = acc.entry(e.ledger_id.clone()).or_insert((Decimal::ZERO, Decimal::ZERO));
+                    match e.drcr {
+                        DrCr::Dr => entry.0 = round2(entry.0 + e.amount),
+                        DrCr::Cr => entry.1 = round2(entry.1 + e.amount),
+                    }
+                }
+                acc
+            })
+            .reduce(HashMap::new, |mut a, b| {
+                for (k, (dr, cr)) in b {
+                    let e = a.entry(k).or_insert((Decimal::ZERO, Decimal::ZERO));
+                    e.0 = round2(e.0 + dr);
+                    e.1 = round2(e.1 + cr);
+                }
+                a
+            })
+    } else {
+        let mut acc: HashMap<String, (Decimal, Decimal)> = HashMap::with_capacity(company.ledgers.len());
+        for v in &company.vouchers {
+            if v.is_optional
+                || v.is_cancelled
+                || v.is_proforma
+                || (v.is_post_dated && !include_post_dated)
+                || !v.voucher_type.affects_accounts()
+            {
+                continue;
+            }
             for e in &v.entries {
                 let entry = acc.entry(e.ledger_id.clone()).or_insert((Decimal::ZERO, Decimal::ZERO));
                 match e.drcr {
@@ -193,16 +242,9 @@ pub fn compute_financials(company: &Company, include_post_dated: bool) -> Financ
                     DrCr::Cr => entry.1 = round2(entry.1 + e.amount),
                 }
             }
-            acc
-        })
-        .reduce(HashMap::new, |mut a, b| {
-            for (k, (dr, cr)) in b {
-                let e = a.entry(k).or_insert((Decimal::ZERO, Decimal::ZERO));
-                e.0 = round2(e.0 + dr);
-                e.1 = round2(e.1 + cr);
-            }
-            a
-        });
+        }
+        acc
+    };
 
     for (lid, (dr, cr)) in period_totals {
         if let Some(lb) = map.get_mut(&lid) {
@@ -426,6 +468,11 @@ pub fn compute_ledger_statement(
     to_date: &str,
     include_post_dated: bool,
 ) -> Option<LedgerStatement> {
+    let ledger_names: HashMap<&str, &str> = company
+        .ledgers
+        .iter()
+        .map(|l| (l.id.as_str(), l.name.as_str()))
+        .collect();
     let ledger = company.ledgers.iter().find(|l| l.id == ledger_id)?;
     let mut running_net = match ledger.opening_drcr {
         DrCr::Dr => ledger.opening_balance,
@@ -483,17 +530,11 @@ pub fn compute_ledger_statement(
                 total_credit = round2(total_credit + cr);
                 running_net += dr - cr;
 
-                let mut counter_names: Vec<String> = v
+                let mut counter_names: Vec<&str> = v
                     .entries
                     .iter()
                     .filter(|ce| ce.ledger_id != ledger_id)
-                    .filter_map(|ce| {
-                        company
-                            .ledgers
-                            .iter()
-                            .find(|l| l.id == ce.ledger_id)
-                            .map(|l| l.name.clone())
-                    })
+                    .filter_map(|ce| ledger_names.get(ce.ledger_id.as_str()).copied())
                     .collect();
                 counter_names.dedup();
                 let particulars = if counter_names.is_empty() {
@@ -544,14 +585,37 @@ impl LedgerBalanceCache {
     }
 
     pub fn refresh(&self, company: &Company) {
-        let computed: Vec<(String, (Decimal, DrCr))> = company
-            .ledgers
-            .par_iter()
-            .map(|l| (l.id.clone(), ledger_closing_balance(company, l)))
-            .collect();
+        let mut net_deltas: HashMap<&str, Decimal> = HashMap::with_capacity(company.ledgers.len());
+        for v in &company.vouchers {
+            if v.is_optional || v.is_cancelled || v.is_proforma || v.is_post_dated {
+                continue;
+            }
+            if !v.voucher_type.affects_accounts() {
+                continue;
+            }
+            for e in &v.entries {
+                let d = net_deltas.entry(e.ledger_id.as_str()).or_insert(Decimal::ZERO);
+                match e.drcr {
+                    DrCr::Dr => *d += e.amount,
+                    DrCr::Cr => *d -= e.amount,
+                }
+            }
+        }
         self.balances.clear();
-        for (id, bal) in computed {
-            self.balances.insert(id, bal);
+        for l in &company.ledgers {
+            let mut bal = match l.opening_drcr {
+                DrCr::Dr => l.opening_balance,
+                DrCr::Cr => -l.opening_balance,
+            };
+            if let Some(delta) = net_deltas.get(l.id.as_str()) {
+                bal += *delta;
+            }
+            let pair = if bal >= Decimal::ZERO {
+                (round2(bal), DrCr::Dr)
+            } else {
+                (round2(-bal), DrCr::Cr)
+            };
+            self.balances.insert(l.id.clone(), pair);
         }
     }
 

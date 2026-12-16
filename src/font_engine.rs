@@ -66,18 +66,37 @@ impl FontFamilyChoice {
     }
 }
 
+const INTER_TTF: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
+const JETBRAINS_MONO_TTF: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono.ttf");
+
+#[cfg(feature = "bundled-extra-fonts")]
+const IBM_PLEX_SANS_TTF: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans.ttf");
+#[cfg(not(feature = "bundled-extra-fonts"))]
+const IBM_PLEX_SANS_TTF: &[u8] = INTER_TTF;
+
+#[cfg(feature = "bundled-extra-fonts")]
+const OPEN_SANS_TTF: &[u8] = include_bytes!("../assets/fonts/OpenSans.ttf");
+#[cfg(not(feature = "bundled-extra-fonts"))]
+const OPEN_SANS_TTF: &[u8] = INTER_TTF;
+
+#[cfg(feature = "bundled-extra-fonts")]
+const FIRA_SANS_TTF: &[u8] = include_bytes!("../assets/fonts/FiraSans-Regular.ttf");
+#[cfg(not(feature = "bundled-extra-fonts"))]
+const FIRA_SANS_TTF: &[u8] = INTER_TTF;
+
+#[cfg(feature = "bundled-extra-fonts")]
+const PLUS_JAKARTA_SANS_TTF: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans.ttf");
+#[cfg(not(feature = "bundled-extra-fonts"))]
+const PLUS_JAKARTA_SANS_TTF: &[u8] = INTER_TTF;
+
 pub fn embedded_font_bytes(choice: FontFamilyChoice) -> Option<&'static [u8]> {
     match choice {
-        FontFamilyChoice::Inter => Some(include_bytes!("../assets/fonts/Inter.ttf")),
-        FontFamilyChoice::IbmPlexSans => Some(include_bytes!("../assets/fonts/IBMPlexSans.ttf")),
-        FontFamilyChoice::OpenSans => Some(include_bytes!("../assets/fonts/OpenSans.ttf")),
-        FontFamilyChoice::FiraSans => Some(include_bytes!("../assets/fonts/FiraSans-Regular.ttf")),
-        FontFamilyChoice::PlusJakartaSans => {
-            Some(include_bytes!("../assets/fonts/PlusJakartaSans.ttf"))
-        }
-        FontFamilyChoice::JetBrainsMono => {
-            Some(include_bytes!("../assets/fonts/JetBrainsMono.ttf"))
-        }
+        FontFamilyChoice::Inter => Some(INTER_TTF),
+        FontFamilyChoice::IbmPlexSans => Some(IBM_PLEX_SANS_TTF),
+        FontFamilyChoice::OpenSans => Some(OPEN_SANS_TTF),
+        FontFamilyChoice::FiraSans => Some(FIRA_SANS_TTF),
+        FontFamilyChoice::PlusJakartaSans => Some(PLUS_JAKARTA_SANS_TTF),
+        FontFamilyChoice::JetBrainsMono => Some(JETBRAINS_MONO_TTF),
         FontFamilyChoice::SystemDefault | FontFamilyChoice::Custom => None,
     }
 }

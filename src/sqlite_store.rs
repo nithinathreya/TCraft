@@ -29,6 +29,11 @@ fn open_and_init(db_path: &Path) -> Result<Connection, String> {
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA cache_size = -64000;
+        PRAGMA temp_store = MEMORY;
+        PRAGMA mmap_size = 268435456;
+        PRAGMA busy_timeout = 5000;
         CREATE TABLE IF NOT EXISTS workspace_meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -474,73 +479,79 @@ fn open_and_init(db_path: &Path) -> Result<Connection, String> {
         )
         .map_err(|e| format!("SQLite migration v10 error: {}", e))?;
     }
-    conn.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS stock_instances_index (
-            company_id TEXT NOT NULL,
-            instance_id TEXT NOT NULL,
-            part_id TEXT NOT NULL,
-            location_id TEXT NOT NULL,
-            serial TEXT NOT NULL,
-            batch TEXT NOT NULL,
-            status INTEGER NOT NULL,
-            quantity REAL NOT NULL,
-            expiry_date TEXT NOT NULL,
-            PRIMARY KEY (company_id, instance_id)
-        );
-        CREATE TABLE IF NOT EXISTS stock_history_log (
-            id TEXT PRIMARY KEY,
-            company_id TEXT NOT NULL,
-            instance_id TEXT NOT NULL,
-            code INTEGER NOT NULL,
-            delta_qty REAL NOT NULL,
-            new_qty REAL NOT NULL,
-            notes TEXT NOT NULL,
-            user TEXT NOT NULL,
-            timestamp_utc TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS build_orders_index (
-            company_id TEXT NOT NULL,
-            build_id TEXT NOT NULL,
-            reference TEXT NOT NULL,
-            part_id TEXT NOT NULL,
-            status INTEGER NOT NULL,
-            quantity REAL NOT NULL,
-            completed REAL NOT NULL,
-            PRIMARY KEY (company_id, build_id)
-        );
-        CREATE TABLE IF NOT EXISTS work_packages_index (
-            company_id TEXT NOT NULL,
-            wp_id TEXT NOT NULL,
-            project_id TEXT NOT NULL,
-            subject TEXT NOT NULL,
-            wp_type TEXT NOT NULL,
-            status TEXT NOT NULL,
-            start_date TEXT NOT NULL,
-            due_date TEXT NOT NULL,
-            done_ratio REAL NOT NULL,
-            PRIMARY KEY (company_id, wp_id)
-        );
-        CREATE TABLE IF NOT EXISTS time_entries_index (
-            company_id TEXT NOT NULL,
-            entry_id TEXT NOT NULL,
-            project_id TEXT NOT NULL,
-            wp_id TEXT NOT NULL,
-            employee_id TEXT NOT NULL,
-            spent_on TEXT NOT NULL,
-            hours REAL NOT NULL,
-            effective_cost REAL NOT NULL,
-            billable INTEGER NOT NULL,
-            billed_voucher_id TEXT NOT NULL,
-            PRIMARY KEY (company_id, entry_id)
-        );
-        ",
-    )
-    .map_err(|e| format!("SQLite tcinventory index table init error: {}", e))?;
-    const V11_PARITY_SQL: &str =
-        include_str!("../crates/tcraft-acct-parity/migrations/v11_erp_parity.sql");
-    conn.execute_batch(V11_PARITY_SQL)
-        .map_err(|e| format!("SQLite v11 parity migration error: {}", e))?;
+    if ver < 10 {
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS stock_instances_index (
+                company_id TEXT NOT NULL,
+                instance_id TEXT NOT NULL,
+                part_id TEXT NOT NULL,
+                location_id TEXT NOT NULL,
+                serial TEXT NOT NULL,
+                batch TEXT NOT NULL,
+                status INTEGER NOT NULL,
+                quantity REAL NOT NULL,
+                expiry_date TEXT NOT NULL,
+                PRIMARY KEY (company_id, instance_id)
+            );
+            CREATE TABLE IF NOT EXISTS stock_history_log (
+                id TEXT PRIMARY KEY,
+                company_id TEXT NOT NULL,
+                instance_id TEXT NOT NULL,
+                code INTEGER NOT NULL,
+                delta_qty REAL NOT NULL,
+                new_qty REAL NOT NULL,
+                notes TEXT NOT NULL,
+                user TEXT NOT NULL,
+                timestamp_utc TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS build_orders_index (
+                company_id TEXT NOT NULL,
+                build_id TEXT NOT NULL,
+                reference TEXT NOT NULL,
+                part_id TEXT NOT NULL,
+                status INTEGER NOT NULL,
+                quantity REAL NOT NULL,
+                completed REAL NOT NULL,
+                PRIMARY KEY (company_id, build_id)
+            );
+            CREATE TABLE IF NOT EXISTS work_packages_index (
+                company_id TEXT NOT NULL,
+                wp_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                wp_type TEXT NOT NULL,
+                status TEXT NOT NULL,
+                start_date TEXT NOT NULL,
+                due_date TEXT NOT NULL,
+                done_ratio REAL NOT NULL,
+                PRIMARY KEY (company_id, wp_id)
+            );
+            CREATE TABLE IF NOT EXISTS time_entries_index (
+                company_id TEXT NOT NULL,
+                entry_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                wp_id TEXT NOT NULL,
+                employee_id TEXT NOT NULL,
+                spent_on TEXT NOT NULL,
+                hours REAL NOT NULL,
+                effective_cost REAL NOT NULL,
+                billable INTEGER NOT NULL,
+                billed_voucher_id TEXT NOT NULL,
+                PRIMARY KEY (company_id, entry_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_vouchers_index_comp_date ON vouchers_index(company_id, date);
+            CREATE INDEX IF NOT EXISTS idx_ledgers_index_comp_group ON ledgers_index(company_id, group_name);
+            CREATE INDEX IF NOT EXISTS idx_stock_inst_comp_part ON stock_instances_index(company_id, part_id);
+            CREATE INDEX IF NOT EXISTS idx_wp_comp_proj ON work_packages_index(company_id, project_id);
+            ",
+        )
+        .map_err(|e| format!("SQLite tcinventory index table init error: {}", e))?;
+        const V11_PARITY_SQL: &str =
+            include_str!("../crates/tcraft-acct-parity/migrations/v11_erp_parity.sql");
+        conn.execute_batch(V11_PARITY_SQL)
+            .map_err(|e| format!("SQLite v11 parity migration error: {}", e))?;
+    }
     Ok(conn)
 }
 
@@ -1238,6 +1249,94 @@ pub fn run_chunked_migration_step(
 }
 
 const DB_ENC_MAGIC: &[u8; 9] = b"TCRAFTDB1";
+
+/// Debounced background SQLite persistence worker with synchronous `flush()` on exit.
+pub struct PersistenceWorker {
+    tx: std::sync::mpsc::Sender<PersistMsg>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+enum PersistMsg {
+    Save(Box<WorkspaceData>),
+    Flush(std::sync::mpsc::Sender<()>),
+    Shutdown,
+}
+
+impl PersistenceWorker {
+    pub fn spawn() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<PersistMsg>();
+        let handle = std::thread::Builder::new()
+            .name("tcraft-persist".into())
+            .spawn(move || {
+                let mut pending: Option<Box<WorkspaceData>> = None;
+                let debounce = std::time::Duration::from_millis(150);
+
+                loop {
+                    let msg = if pending.is_some() {
+                        match rx.recv_timeout(debounce) {
+                            Ok(m) => Some(m),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                if let Some(ws) = pending.take() {
+                                    let _ = crate::sample_data::save_workspace(&ws);
+                                }
+                                None
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    } else {
+                        match rx.recv() {
+                            Ok(m) => Some(m),
+                            Err(_) => break,
+                        }
+                    };
+
+                    if let Some(m) = msg {
+                        match m {
+                            PersistMsg::Save(ws) => pending = Some(ws),
+                            PersistMsg::Flush(ack) => {
+                                if let Some(ws) = pending.take() {
+                                    let _ = crate::sample_data::save_workspace(&ws);
+                                }
+                                let _ = ack.send(());
+                            }
+                            PersistMsg::Shutdown => {
+                                if let Some(ws) = pending.take() {
+                                    let _ = crate::sample_data::save_workspace(&ws);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("failed to spawn persistence worker");
+
+        Self {
+            tx,
+            handle: Some(handle),
+        }
+    }
+
+    pub fn enqueue(&self, ws: WorkspaceData) {
+        let _ = self.tx.send(PersistMsg::Save(Box::new(ws)));
+    }
+
+    pub fn flush(&self) {
+        let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+        if self.tx.send(PersistMsg::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(std::time::Duration::from_secs(10));
+        }
+    }
+}
+
+impl Drop for PersistenceWorker {
+    fn drop(&mut self) {
+        let _ = self.tx.send(PersistMsg::Shutdown);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
 
 /// Encrypts raw SQLite DB bytes at rest using AES-256-GCM (key derived via SHA-256).
 pub fn encrypt_db_bytes(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {

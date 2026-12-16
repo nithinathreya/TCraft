@@ -66,6 +66,8 @@ pub struct SearchHit {
     pub score: f64,
 }
 
+pub type Trigram = [char; 3];
+
 #[derive(Debug, Clone)]
 struct IndexedDoc {
     kind: SearchEntityKind,
@@ -73,22 +75,21 @@ struct IndexedDoc {
     title: String,
     subtitle: String,
     searchable_lower: String,
-    trigrams: HashSet<String>,
+    trigrams: HashSet<Trigram>,
 }
 
 pub struct SmartFindIndex {
     docs: Vec<IndexedDoc>,
-    trigram_postings: HashMap<String, Vec<usize>>,
+    trigram_postings: HashMap<Trigram, Vec<usize>>,
 }
 
-fn extract_trigrams(s: &str) -> HashSet<String> {
+fn extract_trigrams(s: &str) -> HashSet<Trigram> {
     let normalized = format!("  {}  ", s.to_lowercase());
     let chars: Vec<char> = normalized.chars().collect();
-    let mut set = HashSet::new();
+    let mut set = HashSet::with_capacity(chars.len());
     if chars.len() >= 3 {
         for win in chars.windows(3) {
-            let tri: String = win.iter().collect();
-            set.insert(tri);
+            set.insert([win[0], win[1], win[2]]);
         }
     }
     set
@@ -379,10 +380,10 @@ impl SmartFindIndex {
             });
         }
 
-        let mut trigram_postings: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut trigram_postings: HashMap<Trigram, Vec<usize>> = HashMap::new();
         for (idx, doc) in docs.iter().enumerate() {
-            for tri in &doc.trigrams {
-                trigram_postings.entry(tri.clone()).or_default().push(idx);
+            for &tri in &doc.trigrams {
+                trigram_postings.entry(tri).or_default().push(idx);
             }
         }
 
